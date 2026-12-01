@@ -67,3 +67,12 @@ def test_config_routes_registered():
     assert "/v1/operations/config/keys" in paths
     assert "/v1/operations/feeds/{id}/config" in paths
     assert "/v1/operations/feeds/{id}/config/{namespace}/{key}" in paths
+
+
+def test_task_runs_routes_registered():
+    paths = _registered_paths()
+    assert "/v1/operations/task_names" in paths
+    assert "/v1/operations/task_runs" in paths
+    assert "/v1/operations/task_runs/{id}" in paths
+    assert "/v1/operations/task_runs/{id}/entities" in paths
+    assert "/v1/operations/task_runs/{id}/validation_coverage" in paths

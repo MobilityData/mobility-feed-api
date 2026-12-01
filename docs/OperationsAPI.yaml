@@ -1725,7 +1725,7 @@ paths:
     get:
       summary: Get a task run
       description: >
-        Returns one run's progress: its entry counts, the parameters it was started with, the per-entity results summed across completed entries, the most frequent error messages, and an estimate of the time left based on the last hour's completions.
+        Returns one run's progress: its entry counts, the parameters it was last dispatched with, the per-entity results summed across completed entries, the most frequent error messages, and an estimate of the time left based on the last hour's completions.
       operationId: getTaskRun
       tags:
         - "task-runs"
@@ -1856,7 +1856,7 @@ components:
           description: Entries that failed.
         pending:
           type: integer
-          description: Entries counted in `total_count` that were never dispatched. More than 0 on a finished run means the dispatch stopped early.
+          description: Entries counted in `total_count` but not tracked yet, that is never dispatched. More than 0 on a finished run means the dispatch stopped early. Unlike the tasks executor's `get_task_run_status`, entries in progress count as dispatched here.
     TaskRunSummary:
       x-operation: true
       type: object
@@ -1886,7 +1886,7 @@ components:
         total_count:
           type: integer
           nullable: true
-          description: Number of entries the run expected when it started. Null when the task does not record it.
+          description: Number of entries the run's latest dispatch expected. Each dispatch call overwrites it, so a run resumed or dispatched in batches records only its latest call. Null when the task does not record it.
         counts:
           $ref: "#/components/schemas/TaskRunCounts"
         created_at:
@@ -1903,7 +1903,7 @@ components:
           type: string
           format: date-time
           nullable: true
-          description: The latest time an entry was triggered or finished.
+          description: The latest time an entry was triggered, renewed by its worker's heartbeat, or finished.
     TaskRunList:
       x-operation: true
       type: object
@@ -1971,7 +1971,7 @@ components:
         total_count:
           type: integer
           nullable: true
-          description: Number of entries the run expected when it started. Null when the task does not record it.
+          description: Number of entries the run's latest dispatch expected. Each dispatch call overwrites it, so a run resumed or dispatched in batches records only its latest call. Null when the task does not record it.
         counts:
           $ref: "#/components/schemas/TaskRunCounts"
         created_at:
@@ -1988,28 +1988,28 @@ components:
           type: string
           format: date-time
           nullable: true
-          description: The latest time an entry was triggered or finished.
+          description: The latest time an entry was triggered, renewed by its worker's heartbeat, or finished.
         params:
           type: object
           nullable: true
           additionalProperties: true
-          description: The options the run was started with.
+          description: The options of the run's latest dispatch; each dispatch call overwrites them.
         completed_last_hour:
           type: integer
           description: Entries that finished in the last hour.
         estimated_seconds_remaining:
           type: integer
           nullable: true
-          description: Time left at the last hour's completion rate. Null when the run is finished, nothing finished in the last hour, or the run has no `total_count`.
+          description: Time to finish the entries left (not dispatched, triggered or in progress) at the last hour's completion rate. Null when the run is finished, nothing finished in the last hour, or nothing is left.
         top_errors:
           type: array
-          description: The most frequent error messages of failed entries, most frequent first (at most 10).
+          description: The most frequent error messages of failed entries, most frequent first (at most 10). Entries that failed without a message, such as a completed entry released for a retry, are grouped as `(no message)`.
           items:
             $ref: "#/components/schemas/TaskRunErrorCount"
         metadata_summary:
           type: object
           additionalProperties: true
-          description: Per-entity results summed across the run's entries; numbers are summed and lists of values are concatenated (capped). What the keys mean depends on the task.
+          description: Per-entity results summed across the run's completed entries; numbers are summed and lists of values are concatenated (capped). What the keys mean depends on the task.
     TaskRunEntity:
       x-operation: true
       type: object

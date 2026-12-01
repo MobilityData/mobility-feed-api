@@ -86,14 +86,15 @@ def _seed(db_session=None):
             log("ds-5", "failed", timedelta(minutes=6), error_message="timeout"),
             log("ds-6", "failed", timedelta(minutes=7), error_message="no file"),
             log("ds-7", "triggered", execution_ref="executions/abc"),
-            # An entry written before its run existed has no task_run_id; it still
-            # belongs to the run through (task_name, run_id).
+            # Progress stored on a running entry must not be summed into results.
             TaskExecutionLog(
+                task_run_id=VALIDATION_RUN_ID,
                 task_name=TaskName.GTFS_VALIDATION.value,
                 run_id=VERSION,
                 entity_id="ds-8",
                 status="in_progress",
                 triggered_at=now - timedelta(minutes=1),
+                metadata_={"notices": 100, "done": 1},
             ),
             TaskExecutionLog(
                 task_run_id=OLD_VALIDATION_RUN_ID,
@@ -126,7 +127,14 @@ def task_runs():
 
 @pytest.fixture
 def validation_reports():
-    """mdb-40's latest dataset has a 9.0.0 report; mdb-400's only an 8.0.1 one."""
+    """mdb-40's latest dataset gets a 9.0.0 report, mdb-400's only an 8.0.1 one.
+
+    Yields the coverage measured before seeding, so tests assert on the difference
+    and don't depend on what else the shared test database holds.
+    """
+    baseline = TaskRunsApiImpl().get_task_run_validation_coverage(
+        id=str(VALIDATION_RUN_ID)
+    )
 
     @with_db_session(db_url=default_db_url)
     def seed(db_session=None):
@@ -158,7 +166,7 @@ def validation_reports():
         db_session.commit()
 
     seed()
-    yield
+    yield baseline
     clear()
 
 
@@ -275,16 +283,27 @@ def test_list_entities():
 
 
 def test_validation_coverage(validation_reports):
+    baseline = validation_reports
     coverage = TaskRunsApiImpl().get_task_run_validation_coverage(
         id=str(VALIDATION_RUN_ID)
     )
+
+    def active(c):
+        return next(
+            (
+                (s.latest_datasets, s.with_report)
+                for s in c.by_feed_status
+                if s.feed_status == "active"
+            ),
+            (0, 0),
+        )
+
     assert coverage.validator_version == VERSION
-    assert coverage.latest_datasets == 2
-    assert coverage.with_report == 1
-    assert [
-        (s.feed_status, s.latest_datasets, s.with_report)
-        for s in coverage.by_feed_status
-    ] == [("active", 2, 1)]
+    # Both seeded feeds are active; only mdb-40's dataset has a 9.0.0 report.
+    assert coverage.latest_datasets - baseline.latest_datasets == 2
+    assert coverage.with_report - baseline.with_report == 1
+    assert active(coverage)[0] - active(baseline)[0] == 2
+    assert active(coverage)[1] - active(baseline)[1] == 1
 
 
 def test_validation_coverage_only_for_validation_runs():
@@ -292,6 +311,54 @@ def test_validation_coverage_only_for_validation_runs():
         TaskRunsApiImpl().get_task_run_validation_coverage, id=str(PARQUET_RUN_ID)
     )
     assert error.status_code == 400
+
+
+@with_db_session(db_url=default_db_url)
+def _set_total_count(run_id, total, db_session=None):
+    db_session.get(TaskRun, run_id).total_count = total
+    db_session.commit()
+
+
+def test_estimate_survives_a_resumed_dispatch():
+    # A resumed rebuild calls start_run again with only the datasets still missing,
+    # overwriting total_count with a number below what is already tracked.
+    _set_total_count(VALIDATION_RUN_ID, 2)
+    run = TaskRunsApiImpl().get_task_run(id=str(VALIDATION_RUN_ID))
+    assert run.counts.pending == 0
+    # 1 triggered + 1 in progress left at 2 completions per hour.
+    assert run.estimated_seconds_remaining == 3600
+
+
+@with_db_session(db_url=default_db_url)
+def _add_run(task_name, run_id, db_session=None):
+    db_session.add(
+        TaskRun(id=uuid.uuid4(), task_name=task_name, run_id=run_id, status="completed")
+    )
+    db_session.commit()
+
+
+def test_runs_of_unknown_tasks_are_listed_but_not_filterable():
+    # A name no longer in the enum, e.g. from a branch deployed to dev.
+    _add_run("notifications_dispatch", "legacy-1")
+    api = TaskRunsApiImpl()
+    assert "notifications_dispatch" in {r.task_name for r in api.list_task_runs().runs}
+    error = _error(api.list_task_runs, task_name="notifications_dispatch")
+    assert error.status_code == 400
+
+
+def test_created_bounds_include_after_and_exclude_before():
+    api = TaskRunsApiImpl()
+    old = next(r for r in api.list_task_runs().runs if r.run_id == "8.0.1")
+    at = old.created_at.isoformat()
+    assert "8.0.1" in {r.run_id for r in api.list_task_runs(created_after=at).runs}
+    assert "8.0.1" not in {r.run_id for r in api.list_task_runs(created_before=at).runs}
+
+
+def test_sub_resources_of_unknown_run_are_not_found():
+    api = TaskRunsApiImpl()
+    unknown = str(uuid.uuid4())
+    assert _error(api.list_task_run_entities, id=unknown).status_code == 404
+    assert _error(api.get_task_run_validation_coverage, id=unknown).status_code == 404
 
 
 def test_routes():

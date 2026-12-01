@@ -15,12 +15,17 @@
 #
 """Read-only progress of task runs recorded by TaskExecutionTracker.
 
-A run is a task_run row; its entries are task_execution_log rows. Entries are matched to
-their run by (task_name, run_id), the key the tracker itself uses, since an entry written
-before its run existed has no task_run_id.
+A run is a task_run row; its entries are task_execution_log rows, matched to their run by
+task_run_id, which is indexed. Every tracked task registers its run (start_run) before it
+writes entries, so entries carry it; matching on (task_name, run_id) instead would scan
+every entry of the task across all its runs, since that pair is not a usable index prefix.
 
 Counts are computed with GROUP BY in the database, and on the list only for the runs on
-the requested page, so listing stays cheap however many entries the runs have.
+the requested page.
+
+`task_run.total_count` is overwritten by each start_run call, so a resumed or batched run
+records only its latest dispatch there. Work left is therefore taken from the entry counts
+(pending + triggered + in progress), never from total_count minus finished entries.
 """
 
 import uuid
@@ -28,7 +33,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Iterable, List, Optional
 
 from fastapi import HTTPException
-from sqlalchemy import exists, func, select, tuple_
+from sqlalchemy import exists, func, select
 from sqlalchemy.orm import Session
 
 from feeds_gen.apis.task_runs_api_base import BaseTaskRunsApi
@@ -126,15 +131,13 @@ class TaskRunsApiImpl(BaseTaskRunsApi):
             total=total,
             offset=offset,
             limit=limit,
-            runs=[
-                _summary(run, stats.get((run.task_name, run.run_id))) for run in runs
-            ],
+            runs=[_summary(run, stats.get(run.id)) for run in runs],
         )
 
     @with_db_session
     def get_task_run(self, id: str, db_session: Session = None) -> TaskRunDetail:
         run = _get_run(db_session, id)
-        stats = _entry_stats(db_session, [run]).get((run.task_name, run.run_id))
+        stats = _entry_stats(db_session, [run]).get(run.id)
         summary = _summary(run, stats)
 
         hour_ago = func.timezone("UTC", func.now()) - timedelta(hours=1)
@@ -149,8 +152,7 @@ class TaskRunsApiImpl(BaseTaskRunsApi):
         top_errors = (
             db_session.query(TaskExecutionLog.error_message, func.count())
             .filter(
-                TaskExecutionLog.task_name == run.task_name,
-                TaskExecutionLog.run_id == run.run_id,
+                TaskExecutionLog.task_run_id == run.id,
                 TaskExecutionLog.status == STATUS_FAILED,
             )
             .group_by(TaskExecutionLog.error_message)
@@ -158,11 +160,13 @@ class TaskRunsApiImpl(BaseTaskRunsApi):
             .limit(TOP_ERRORS_LIMIT)
             .all()
         )
+        # Completed entries only: some tasks store progress (e.g. done/total) on
+        # entries still running, which means nothing once summed.
         metadata_rows = (
             db_session.query(TaskExecutionLog.metadata_)
             .filter(
-                TaskExecutionLog.task_name == run.task_name,
-                TaskExecutionLog.run_id == run.run_id,
+                TaskExecutionLog.task_run_id == run.id,
+                TaskExecutionLog.status == STATUS_COMPLETED,
                 TaskExecutionLog.metadata_.isnot(None),
             )
             .yield_per(1000)
@@ -176,7 +180,7 @@ class TaskRunsApiImpl(BaseTaskRunsApi):
             params=run.params,
             completed_last_hour=completed_last_hour,
             estimated_seconds_remaining=_eta_seconds(
-                run, summary.counts, completed_last_hour
+                run.status, summary.counts, completed_last_hour
             ),
             top_errors=[
                 TaskRunErrorCount(error_message=message or "(no message)", count=count)
@@ -320,20 +324,17 @@ def _get_run(db_session: Session, run_id: str) -> TaskRun:
 
 def _entries(db_session: Session, run: TaskRun):
     return db_session.query(TaskExecutionLog).filter(
-        TaskExecutionLog.task_name == run.task_name,
-        TaskExecutionLog.run_id == run.run_id,
+        TaskExecutionLog.task_run_id == run.id
     )
 
 
 def _entry_stats(db_session: Session, runs: List[TaskRun]) -> dict:
-    """Per (task_name, run_id): {status: count, ..., "_last_activity": datetime}."""
+    """Per task_run id: {status: count, ..., "_last_activity": datetime}."""
     if not runs:
         return {}
-    keys = list({(run.task_name, run.run_id) for run in runs})
     rows = (
         db_session.query(
-            TaskExecutionLog.task_name,
-            TaskExecutionLog.run_id,
+            TaskExecutionLog.task_run_id,
             TaskExecutionLog.status,
             func.count(),
             func.max(
@@ -342,17 +343,13 @@ def _entry_stats(db_session: Session, runs: List[TaskRun]) -> dict:
                 )
             ),
         )
-        .filter(tuple_(TaskExecutionLog.task_name, TaskExecutionLog.run_id).in_(keys))
-        .group_by(
-            TaskExecutionLog.task_name,
-            TaskExecutionLog.run_id,
-            TaskExecutionLog.status,
-        )
+        .filter(TaskExecutionLog.task_run_id.in_([run.id for run in runs]))
+        .group_by(TaskExecutionLog.task_run_id, TaskExecutionLog.status)
         .all()
     )
     stats: dict = {}
-    for task_name, run_id, status, count, last_activity in rows:
-        entry = stats.setdefault((task_name, run_id), {"_last_activity": None})
+    for task_run_id, status, count, last_activity in rows:
+        entry = stats.setdefault(task_run_id, {"_last_activity": None})
         entry[status] = count
         if last_activity and (
             entry["_last_activity"] is None or last_activity > entry["_last_activity"]
@@ -380,16 +377,11 @@ def _summary(run: TaskRun, stats: Optional[dict]) -> TaskRunSummary:
 
 
 def _eta_seconds(
-    run: TaskRun, counts: TaskRunCounts, completed_last_hour: int
+    run_status: str, counts: TaskRunCounts, completed_last_hour: int
 ) -> Optional[int]:
-    if (
-        run.status != STATUS_IN_PROGRESS
-        or not run.total_count
-        or not completed_last_hour
-    ):
-        return None
-    remaining = run.total_count - counts.completed - counts.failed
-    if remaining <= 0:
+    """Time to finish the entries left at the last hour's completion rate."""
+    remaining = counts.pending + counts.triggered + counts.in_progress
+    if run_status != STATUS_IN_PROGRESS or not completed_last_hour or remaining <= 0:
         return None
     return int(remaining * 3600 / completed_last_hour)
 
