@@ -37,9 +37,10 @@ from shared.helpers.gtfs_validator_common import (
 )
 from shared.helpers.task_execution.task_execution_tracker import TaskExecutionTracker
 from shared.helpers.validation_report.validation_report_update import execute_workflows
+from shared.helpers.task_execution.task_names import TaskName
 
 QUERY_LIMIT: Final[int] = 100
-TASK_NAME: Final[str] = "gtfs_validation"
+TASK_NAME: Final[str] = TaskName.GTFS_VALIDATION.value
 
 env = os.getenv("ENVIRONMENT", "dev").lower()
 datasets_bucket_name = f"mobilitydata-datasets-{env}"

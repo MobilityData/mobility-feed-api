@@ -37,6 +37,7 @@ from shared.helpers.transform import get_nested_value
 from shared.helpers.feed_status import update_feed_statuses_query
 from shared.helpers.task_execution.task_execution_tracker import TaskExecutionTracker
 from shared.common.gcp_utils import create_web_revalidation_task
+from shared.helpers.task_execution.task_names import TaskName
 
 init_logger()
 
@@ -293,7 +294,7 @@ def create_validation_report_entities(
         # works for both pre-release and post-release validation runs.
         try:
             tracker = TaskExecutionTracker(
-                task_name="gtfs_validation",
+                task_name=TaskName.GTFS_VALIDATION.value,
                 run_id=version,
                 db_session=db_session,
             )
