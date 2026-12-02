@@ -23,10 +23,9 @@ terraform {
 #
 
 locals {
-  x_number_of_concurrent_instance = 4
-  deployment_timestamp            = formatdate("YYYYMMDDhhmmss", timestamp())
-  function_tokens_config          = jsondecode(file("${path.module}../../../functions-python/tokens/function_config.json"))
-  function_tokens_zip             = "${path.module}/../../functions-python/tokens/.dist/tokens.zip"
+  deployment_timestamp   = formatdate("YYYYMMDDhhmmss", timestamp())
+  function_tokens_config = jsondecode(file("${path.module}../../../functions-python/tokens/function_config.json"))
+  function_tokens_zip    = "${path.module}/../../functions-python/tokens/.dist/tokens.zip"
 
   #  DEV and QA use the vpc connector
   vpc_connector_name    = lower(var.environment) == "dev" ? "vpc-connector-qa" : "vpc-connector-${lower(var.environment)}"
@@ -389,7 +388,8 @@ resource "google_cloudfunctions2_function" "tokens" {
 # 3. functions/validation_report_processor
 # 3.1 functions/validation_report_processor cloud function
 # Create a queue for the cloud tasks
-# The 2X rate is defined as 4*2 concurrent dispatches and 1 dispatch per second
+# Concurrent dispatches match the function's total capacity (instances x per-instance concurrency),
+# so the queue doesn't send requests that Cloud Run rejects with 429 and burn task retries.
 # The name of the queue need to be dynamic due to GCP limitations
 # references:
 #   - https://cloud.google.com/tasks/docs/deleting-appengine-queues-and-tasks#deleting_queues
@@ -399,7 +399,7 @@ resource "google_cloud_tasks_queue" "cloud_tasks_2x_rate_queue" {
   location = var.gcp_region
 
   rate_limits {
-    max_concurrent_dispatches = local.x_number_of_concurrent_instance * 2
+    max_concurrent_dispatches = local.function_process_validation_report_config.max_instance_count * local.function_process_validation_report_config.max_instance_request_concurrency
     max_dispatches_per_second = 1
   }
 
