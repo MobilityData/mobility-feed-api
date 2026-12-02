@@ -33,6 +33,9 @@ tags:
   - name: "config"
     description: >-
       Per-feed configuration overrides. Keys are registered in a catalog by database migrations, because each one is read by code; these endpoints only read the catalog and set, replace or remove a feed's override of a registered key. A feed without an override uses the key's default value.
+  - name: "task-runs"
+    description: >-
+      Progress of background task runs recorded by the execution tracker, such as rebuilding validation reports after a GTFS Validator release. Read-only.
 paths:
   /v1/operations/feeds:
     get:
@@ -1644,8 +1647,469 @@ paths:
           description: Feed not found, the key is not registered, or the feed has no override of it.
         "409":
           description: "`expected_updated_at` does not match the current override."
+  /v1/operations/task_names:
+    get:
+      summary: List the task names that track runs
+      description: >
+        Returns every task that records its runs with the execution tracker, with a label and what its run ID means. The list comes from code, not the database, so it includes tasks that have not run yet. Use these names for the `task_name` filter of `GET /v1/operations/task_runs`.
+      operationId: listTaskNames
+      tags:
+        - "task-runs"
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "200":
+          description: The tracked task names.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/TaskNameInfo"
+        "401":
+          description: Unauthorized.
+  /v1/operations/task_runs:
+    get:
+      summary: List task runs
+      description: >
+        Returns tracked task runs, newest first, with how many of each run's entries are triggered, in progress, completed or failed. A run is one execution of a background task over many entities, such as rebuilding validation reports for every dataset after a GTFS Validator release.
+      operationId: listTaskRuns
+      tags:
+        - "task-runs"
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - name: task_name
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Only runs of this task. Must be a name returned by `GET /v1/operations/task_names`.
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [in_progress, completed, failed]
+          description: Only runs with this status.
+        - name: created_after
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+          description: Only runs started at or after this time.
+        - name: created_before
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+          description: Only runs started before this time.
+        - $ref: "#/components/parameters/task_runs_limit_param"
+        - $ref: "#/components/parameters/task_runs_offset_param"
+      responses:
+        "200":
+          description: Paginated list of task runs.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskRunList"
+        "400":
+          description: Unknown task name.
+        "401":
+          description: Unauthorized.
+  /v1/operations/task_runs/{id}:
+    parameters:
+      - $ref: "#/components/parameters/task_run_id_path_param"
+    get:
+      summary: Get a task run
+      description: >
+        Returns one run's progress: its entry counts, the parameters it was last dispatched with, the per-entity results summed across completed entries, the most frequent error messages, and an estimate of the time left based on the last hour's completions.
+      operationId: getTaskRun
+      tags:
+        - "task-runs"
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "200":
+          description: The task run.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskRunDetail"
+        "401":
+          description: Unauthorized.
+        "404":
+          description: Task run not found.
+  /v1/operations/task_runs/{id}/entities:
+    parameters:
+      - $ref: "#/components/parameters/task_run_id_path_param"
+    get:
+      summary: List a task run's entries
+      description: >
+        Returns the run's tracked entries, one per entity (a dataset, a batch, depending on the task), most recently changed first. Filter by `status=failed` to see what went wrong.
+      operationId: listTaskRunEntities
+      tags:
+        - "task-runs"
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [triggered, in_progress, completed, failed]
+          description: Only entries with this status.
+        - name: entity_id
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Only the entry for this entity ID.
+        - $ref: "#/components/parameters/task_runs_limit_param"
+        - $ref: "#/components/parameters/task_runs_offset_param"
+      responses:
+        "200":
+          description: Paginated list of the run's entries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskRunEntityList"
+        "401":
+          description: Unauthorized.
+        "404":
+          description: Task run not found.
+  /v1/operations/task_runs/{id}/validation_coverage:
+    parameters:
+      - $ref: "#/components/parameters/task_run_id_path_param"
+    get:
+      summary: How many latest GTFS datasets have a report from the run's validator version
+      description: >
+        For a `gtfs_validation` run, whose run ID is a GTFS Validator version, counts each GTFS feed's latest dataset and how many of them have a validation report from exactly that version, by feed status. This is what the public API serves, independent of the run's own bookkeeping: a run can complete while some datasets still lack a report, for example when a dataset has no file to validate.
+      operationId: getTaskRunValidationCoverage
+      tags:
+        - "task-runs"
+      security:
+        - ApiKeyAuth: []
+      responses:
+        "200":
+          description: Validation report coverage for the run's validator version.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValidationCoverage"
+        "400":
+          description: The run is not a `gtfs_validation` run.
+        "401":
+          description: Unauthorized.
+        "404":
+          description: Task run not found.
 components:
   schemas:
+    TaskNameInfo:
+      x-operation: true
+      type: object
+      required:
+        - name
+        - label
+        - description
+        - run_id_meaning
+      properties:
+        name:
+          type: string
+          description: The task name stored on its runs.
+          example: gtfs_validation
+        label:
+          type: string
+          description: A short human-readable name.
+          example: GTFS validation reports
+        description:
+          type: string
+          description: What the task does and what one entry of a run stands for.
+        run_id_meaning:
+          type: string
+          description: What a run ID of this task identifies.
+          example: GTFS Validator version
+    TaskRunCounts:
+      x-operation: true
+      type: object
+      required:
+        - triggered
+        - in_progress
+        - completed
+        - failed
+        - pending
+      properties:
+        triggered:
+          type: integer
+          description: Entries handed to a worker that has not reported yet.
+        in_progress:
+          type: integer
+          description: Entries a worker is processing now.
+        completed:
+          type: integer
+          description: Entries that finished.
+        failed:
+          type: integer
+          description: Entries that failed.
+        pending:
+          type: integer
+          description: Entries counted in `total_count` but not tracked yet, that is never dispatched. More than 0 on a finished run means the dispatch stopped early. Unlike the tasks executor's `get_task_run_status`, entries in progress count as dispatched here.
+    TaskRunSummary:
+      x-operation: true
+      type: object
+      required:
+        - id
+        - task_name
+        - run_id
+        - status
+        - counts
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The task run's ID.
+        task_name:
+          type: string
+          description: The task the run belongs to.
+          example: gtfs_validation
+        run_id:
+          type: string
+          description: The run's identifier within its task, for example the GTFS Validator version for `gtfs_validation`.
+          example: 9.0.0
+        status:
+          type: string
+          description: "`in_progress` until the run is settled, then `completed` or `failed`."
+          example: in_progress
+        total_count:
+          type: integer
+          nullable: true
+          description: Number of entries the run's latest dispatch expected. Each dispatch call overwrites it, so a run resumed or dispatched in batches records only its latest call. Null when the task does not record it.
+        counts:
+          $ref: "#/components/schemas/TaskRunCounts"
+        created_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the run started.
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the run was marked finished.
+        last_activity_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: The latest time an entry was triggered, renewed by its worker's heartbeat, or finished.
+    TaskRunList:
+      x-operation: true
+      type: object
+      required:
+        - total
+        - offset
+        - limit
+        - runs
+      properties:
+        total:
+          type: integer
+          description: Total number of runs matching the filters, ignoring pagination.
+        offset:
+          type: integer
+          description: Number of items skipped for pagination.
+        limit:
+          type: integer
+          description: Maximum number of items returned.
+        runs:
+          type: array
+          items:
+            $ref: "#/components/schemas/TaskRunSummary"
+    TaskRunErrorCount:
+      x-operation: true
+      type: object
+      required:
+        - error_message
+        - count
+      properties:
+        error_message:
+          type: string
+          description: The error message recorded on failed entries.
+        count:
+          type: integer
+          description: Number of failed entries with this message.
+    TaskRunDetail:
+      x-operation: true
+      type: object
+      required:
+        - id
+        - task_name
+        - run_id
+        - status
+        - counts
+        - completed_last_hour
+        - top_errors
+        - metadata_summary
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The task run's ID.
+        task_name:
+          type: string
+          description: The task the run belongs to.
+          example: gtfs_validation
+        run_id:
+          type: string
+          description: The run's identifier within its task, for example the GTFS Validator version for `gtfs_validation`.
+          example: 9.0.0
+        status:
+          type: string
+          description: "`in_progress` until the run is settled, then `completed` or `failed`."
+          example: in_progress
+        total_count:
+          type: integer
+          nullable: true
+          description: Number of entries the run's latest dispatch expected. Each dispatch call overwrites it, so a run resumed or dispatched in batches records only its latest call. Null when the task does not record it.
+        counts:
+          $ref: "#/components/schemas/TaskRunCounts"
+        created_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the run started.
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the run was marked finished.
+        last_activity_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: The latest time an entry was triggered, renewed by its worker's heartbeat, or finished.
+        params:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: The options of the run's latest dispatch; each dispatch call overwrites them.
+        completed_last_hour:
+          type: integer
+          description: Entries that finished in the last hour.
+        estimated_seconds_remaining:
+          type: integer
+          nullable: true
+          description: Time to finish the entries left (not dispatched, triggered or in progress) at the last hour's completion rate. Null when the run is finished, nothing finished in the last hour, or nothing is left.
+        top_errors:
+          type: array
+          description: The most frequent error messages of failed entries, most frequent first (at most 10). Entries that failed without a message, such as a completed entry released for a retry, are grouped as `(no message)`.
+          items:
+            $ref: "#/components/schemas/TaskRunErrorCount"
+        metadata_summary:
+          type: object
+          additionalProperties: true
+          description: Per-entity results summed across the run's completed entries; numbers are summed and lists of values are concatenated (capped). What the keys mean depends on the task.
+    TaskRunEntity:
+      x-operation: true
+      type: object
+      required:
+        - entity_id
+        - status
+      properties:
+        entity_id:
+          type: string
+          nullable: true
+          description: The entity the entry tracks, such as a dataset stable ID or a batch ID.
+        status:
+          type: string
+          description: triggered, in_progress, completed or failed.
+        execution_ref:
+          type: string
+          nullable: true
+          description: A reference to the worker execution, such as a GCP Workflows execution name.
+        error_message:
+          type: string
+          nullable: true
+          description: Why the entry failed.
+        metadata:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: The result the task recorded for the entry.
+        triggered_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the entry was handed to a worker.
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the entry finished.
+    TaskRunEntityList:
+      x-operation: true
+      type: object
+      required:
+        - total
+        - offset
+        - limit
+        - entities
+      properties:
+        total:
+          type: integer
+          description: Total number of entries matching the filters, ignoring pagination.
+        offset:
+          type: integer
+          description: Number of items skipped for pagination.
+        limit:
+          type: integer
+          description: Maximum number of items returned.
+        entities:
+          type: array
+          items:
+            $ref: "#/components/schemas/TaskRunEntity"
+    ValidationCoverageByStatus:
+      x-operation: true
+      type: object
+      required:
+        - feed_status
+        - latest_datasets
+        - with_report
+      properties:
+        feed_status:
+          type: string
+          nullable: true
+          description: The feeds' status, such as active or deprecated.
+        latest_datasets:
+          type: integer
+          description: Feeds of this status that have a latest dataset.
+        with_report:
+          type: integer
+          description: Of those latest datasets, how many have a report from the validator version.
+    ValidationCoverage:
+      x-operation: true
+      type: object
+      required:
+        - validator_version
+        - latest_datasets
+        - with_report
+        - by_feed_status
+      properties:
+        validator_version:
+          type: string
+          description: The GTFS Validator version, the run ID of the run.
+          example: 9.0.0
+        latest_datasets:
+          type: integer
+          description: GTFS feeds that have a latest dataset.
+        with_report:
+          type: integer
+          description: Of those latest datasets, how many have a report from the validator version.
+        by_feed_status:
+          type: array
+          items:
+            $ref: "#/components/schemas/ValidationCoverageByStatus"
     Redirect:
       type: object
       properties:
@@ -5562,6 +6026,36 @@ components:
         minimum: 1
         maximum: 1000
     notifications_offset_param:
+      x-operation: true
+      name: offset
+      in: query
+      description: Number of items to skip for pagination.
+      required: False
+      schema:
+        type: integer
+        default: 0
+        minimum: 0
+    task_run_id_path_param:
+      x-operation: true
+      name: id
+      in: path
+      description: The task run's ID.
+      required: True
+      schema:
+        type: string
+        format: uuid
+    task_runs_limit_param:
+      x-operation: true
+      name: limit
+      in: query
+      description: Maximum number of items to return.
+      required: False
+      schema:
+        type: integer
+        default: 50
+        minimum: 1
+        maximum: 500
+    task_runs_offset_param:
       x-operation: true
       name: offset
       in: query

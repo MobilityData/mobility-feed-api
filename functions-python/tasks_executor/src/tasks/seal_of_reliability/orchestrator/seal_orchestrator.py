@@ -46,6 +46,7 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from shared.database.database import with_db_session
+from shared.helpers.task_execution.task_names import TaskName
 
 from tasks.seal_of_reliability.context import (
     count_eligible_feeds,
@@ -57,7 +58,7 @@ logger = logging.getLogger(__name__)
 
 # TaskExecutionTracker task_name for a seal orchestrator run (fan-out workers + monitor
 # all key off this plus a per-run run_id).
-SEAL_ORCHESTRATOR_TASK_NAME = "seal_orchestrator_run"
+SEAL_ORCHESTRATOR_TASK_NAME = TaskName.SEAL_ORCHESTRATOR_RUN.value
 
 DEFAULT_BATCH_SIZE = 250
 DEFAULT_DEADLINE_SECONDS = 60 * 60  # 1h wall-clock cap for a run
