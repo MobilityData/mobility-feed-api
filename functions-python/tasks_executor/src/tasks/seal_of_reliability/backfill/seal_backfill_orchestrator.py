@@ -49,6 +49,7 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from shared.database.database import with_db_session
+from shared.helpers.task_execution.task_names import TaskName
 
 from tasks.seal_of_reliability.backfill.backfill_seal_of_reliability import _parse_day
 from tasks.seal_of_reliability.backfill.seal_backfill import (
@@ -67,7 +68,7 @@ from tasks.seal_of_reliability.seal_updater import _resolve_evaluators
 logger = logging.getLogger(__name__)
 
 # Distinct from the nightly run's, so the two never share a tracker.
-SEAL_BACKFILL_TASK_NAME = "seal_backfill_run"
+SEAL_BACKFILL_TASK_NAME = TaskName.SEAL_BACKFILL_RUN.value
 
 # Smaller than the nightly 250: per-batch cost scales with days as well as feeds.
 DEFAULT_BATCH_SIZE = 100

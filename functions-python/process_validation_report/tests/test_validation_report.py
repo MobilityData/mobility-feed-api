@@ -148,6 +148,66 @@ class TestValidationReportProcessor(unittest.TestCase):
             db_session.close()
 
     @mock.patch("requests.get")
+    @with_db_session(db_url=default_db_url)
+    def test_create_validation_report_entities_counts_only_new_report_notices(
+        self, mock_get, db_session
+    ):
+        """Counters of a dataset's second report must not include the first report's notices."""
+
+        def report(version, warning_code):
+            return MagicMock(
+                status_code=200,
+                json=lambda: {
+                    "summary": {
+                        "validatedAt": "2021-01-01T00:00:00Z",
+                        "validatorVersion": version,
+                    },
+                    "notices": [
+                        {
+                            "code": "error_code",
+                            "severity": "ERROR",
+                            "totalNotices": 189,
+                        },
+                        {
+                            "code": warning_code,
+                            "severity": "WARNING",
+                            "totalNotices": 2,
+                        },
+                    ],
+                },
+            )
+
+        mock_get.side_effect = [report("1.0", "warning_a"), report("2.0", "warning_b")]
+        feed_stable_id = faker.uuid4()
+        dataset_stable_id = faker.uuid4()
+        feed = Gtfsfeed(id=faker.uuid4(), data_type="gtfs", stable_id=feed_stable_id)
+        dataset = Gtfsdataset(
+            id=faker.uuid4(), feed_id=feed.id, stable_id=dataset_stable_id
+        )
+        try:
+            db_session.add(feed)
+            db_session.flush()
+            db_session.add(dataset)
+            db_session.flush()
+            feed.latest_dataset_id = dataset.id
+            db_session.commit()
+            create_validation_report_entities(feed_stable_id, dataset_stable_id, "1.0")
+            create_validation_report_entities(feed_stable_id, dataset_stable_id, "2.0")
+
+            validation_report = (
+                db_session.query(Validationreport)
+                .filter(Validationreport.id == f"{dataset_stable_id}_2.0")
+                .one()
+            )
+            self.assertEqual(validation_report.total_error, 189)
+            self.assertEqual(validation_report.unique_error_count, 1)
+            self.assertEqual(validation_report.total_warning, 2)
+            self.assertEqual(validation_report.unique_warning_count, 1)
+        finally:
+            db_session.rollback()
+            db_session.close()
+
+    @mock.patch("requests.get")
     def test_create_validation_report_entities_json_error1(self, mock_get):
         """Test create_validation_report_entities function with a JSON error."""
         mock_get.return_value = MagicMock(
