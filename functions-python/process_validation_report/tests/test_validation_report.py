@@ -1,9 +1,12 @@
+import threading
 import unittest
 from unittest import mock
 from unittest.mock import MagicMock, patch
 from datetime import datetime, timezone
 
 from faker import Faker
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 
 from shared.database.database import with_db_session
 from shared.database_gen.sqlacodegen_models import (
@@ -66,6 +69,37 @@ class TestValidationReportProcessor(unittest.TestCase):
         self.assertEqual(feature, same_feature)
         db_session.rollback()
         db_session.close()
+
+    def test_get_feature_concurrent_creation(self):
+        """Two sessions creating the same new feature both commit."""
+        feature_name = faker.uuid4()
+        engine = create_engine(default_db_url)
+        errors = []
+
+        def create_in_other_session():
+            try:
+                with Session(engine) as other:
+                    other.add(get_feature(feature_name, other))
+                    other.commit()
+            except Exception as error:
+                errors.append(error)
+
+        try:
+            with Session(engine) as first:
+                first.add(get_feature(feature_name, first))
+                thread = threading.Thread(target=create_in_other_session)
+                thread.start()
+                # The other session blocks on the uncommitted row until this commit.
+                thread.join(timeout=1)
+                first.commit()
+            thread.join(timeout=10)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(errors, [])
+        finally:
+            with Session(engine) as cleanup:
+                cleanup.query(Feature).filter(Feature.name == feature_name).delete()
+                cleanup.commit()
+            engine.dispose()
 
     @with_db_session(db_url=default_db_url)
     def test_get_dataset(self, db_session):
@@ -509,6 +543,147 @@ class TestValidationReportProcessor(unittest.TestCase):
             self.assertIsNotNone(validation_report)
         except Exception as e:
             raise e
+        finally:
+            db_session.rollback()
+            db_session.close()
+
+    @staticmethod
+    def _mock_report(mock_get, features, notices=None):
+        mock_get.return_value = MagicMock(
+            status_code=200,
+            json=lambda: {
+                "summary": {
+                    "validatedAt": "2021-01-01T00:00:00Z",
+                    "validatorVersion": "1.0",
+                    "gtfsFeatures": features,
+                },
+                "notices": notices or [],
+            },
+        )
+
+    @staticmethod
+    def _create_feed_and_dataset(db_session):
+        feed_stable_id = faker.uuid4()
+        dataset_stable_id = faker.uuid4()
+        feed = Gtfsfeed(id=faker.uuid4(), data_type="gtfs", stable_id=feed_stable_id)
+        dataset = Gtfsdataset(
+            id=faker.uuid4(), feed_id=feed.id, stable_id=dataset_stable_id
+        )
+        db_session.add(feed)
+        db_session.flush()
+        db_session.add(dataset)
+        db_session.commit()
+        return feed_stable_id, dataset_stable_id
+
+    @staticmethod
+    def _get_report(db_session, report_id):
+        return (
+            db_session.query(Validationreport)
+            .filter(Validationreport.id == report_id)
+            .one_or_none()
+        )
+
+    @mock.patch("requests.get")
+    @with_db_session(db_url=default_db_url)
+    def test_create_validation_report_entities_commit_failure(
+        self, mock_get, db_session
+    ):
+        """A failed commit returns 500 so the task is retried."""
+        self._mock_report(mock_get, ["stops"])
+        try:
+            feed_stable_id, dataset_stable_id = self._create_feed_and_dataset(
+                db_session
+            )
+            with mock.patch.object(
+                db_session, "commit", side_effect=Exception("commit failed")
+            ):
+                _, status = create_validation_report_entities(
+                    feed_stable_id, dataset_stable_id, "1.0", db_session=db_session
+                )
+            self.assertEqual(status, 500)
+            self.assertIsNone(self._get_report(db_session, f"{dataset_stable_id}_1.0"))
+        finally:
+            db_session.rollback()
+            db_session.close()
+
+    @mock.patch("requests.get")
+    @with_db_session(db_url=default_db_url)
+    def test_create_validation_report_entities_stored_concurrently(
+        self, mock_get, db_session
+    ):
+        """A commit that fails because another run stored the report returns 200."""
+        self._mock_report(mock_get, ["stops"])
+        engine = create_engine(default_db_url)
+        feed_stable_id, dataset_stable_id = self._create_feed_and_dataset(db_session)
+        report_id = f"{dataset_stable_id}_1.0"
+        try:
+
+            def store_concurrently_then_fail():
+                with Session(engine) as other:
+                    other.add(Validationreport(id=report_id, validator_version="1.0"))
+                    other.commit()
+                raise Exception("duplicate key")
+
+            with mock.patch.object(
+                db_session, "commit", side_effect=store_concurrently_then_fail
+            ):
+                _, status = create_validation_report_entities(
+                    feed_stable_id, dataset_stable_id, "1.0", db_session=db_session
+                )
+            self.assertEqual(status, 200)
+        finally:
+            db_session.rollback()
+            with Session(engine) as cleanup:
+                cleanup.query(Validationreport).filter(
+                    Validationreport.id == report_id
+                ).delete()
+                cleanup.commit()
+            engine.dispose()
+            db_session.close()
+
+    @mock.patch("requests.get")
+    @with_db_session(db_url=default_db_url)
+    def test_create_validation_report_entities_error_stores_nothing(
+        self, mock_get, db_session
+    ):
+        """An error after the report is attached leaves no partial report behind."""
+        # The notice has no "code", so building it fails after the report is attached.
+        self._mock_report(
+            mock_get, ["stops"], [{"severity": "ERROR", "totalNotices": 1}]
+        )
+        try:
+            feed_stable_id, dataset_stable_id = self._create_feed_and_dataset(
+                db_session
+            )
+            _, status = create_validation_report_entities(
+                feed_stable_id, dataset_stable_id, "1.0"
+            )
+            self.assertEqual(status, 500)
+            self.assertIsNone(self._get_report(db_session, f"{dataset_stable_id}_1.0"))
+        finally:
+            db_session.rollback()
+            db_session.close()
+
+    @mock.patch("requests.get")
+    @with_db_session(db_url=default_db_url)
+    def test_create_validation_report_entities_duplicate_features(
+        self, mock_get, db_session
+    ):
+        """A feature listed twice is linked to the report once."""
+        self._mock_report(mock_get, ["stops", "routes", "stops"])
+        try:
+            feed_stable_id, dataset_stable_id = self._create_feed_and_dataset(
+                db_session
+            )
+            _, status = create_validation_report_entities(
+                feed_stable_id, dataset_stable_id, "1.0"
+            )
+            self.assertEqual(status, 200)
+            report = self._get_report(db_session, f"{dataset_stable_id}_1.0")
+            self.assertEqual(
+                sorted(feature.name for feature in report.features),
+                ["routes", "stops"],
+            )
         finally:
             db_session.rollback()
             db_session.close()
