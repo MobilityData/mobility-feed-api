@@ -179,6 +179,7 @@ def generate_report_entities(
         feature.validations.append(validation_report_entity)
         entities.append(feature)
 
+    report_notices = []
     for notice in json_report["notices"]:
         notice_entity = Notice(
             dataset_id=dataset.id,
@@ -188,10 +189,11 @@ def generate_report_entities(
             total_notices=notice["totalNotices"],
         )
         dataset.notices.append(notice_entity)
+        report_notices.append(notice_entity)
         entities.append(notice_entity)
 
-    # Process notices and compute counters
-    populate_counters(dataset.notices, validation_report_entity)
+    # dataset.notices also holds notices from the dataset's earlier reports
+    populate_counters(report_notices, validation_report_entity)
     return entities
 
 
