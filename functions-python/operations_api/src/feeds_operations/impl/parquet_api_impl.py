@@ -52,10 +52,11 @@ from shared.helpers.task_execution.task_execution_tracker import (
     TaskExecutionTracker,
 )
 from shared.helpers.utils import create_http_parquet_builder_task
+from shared.helpers.task_execution.task_names import TaskName
 
 # Must match functions-python/parquet_builder/src/converter.py. Bumping the converter
 # invalidates previously written artifacts by moving them to a different run.
-TASK_NAME = "parquet_generation"
+TASK_NAME = TaskName.PARQUET_GENERATION.value
 PARQUET_CONVERTER_VERSION = "2"
 
 STATUS_ABSENT = "absent"
