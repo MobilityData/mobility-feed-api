@@ -1,4 +1,4 @@
-# Bath Process Dataset
+# Batch Process Dataset
 
 **Patterns used:** [CDN cache for latest.zip](../../docs/building-blocks/README.md#cdn-cache-for-latestzip), [Website revalidation](../../docs/building-blocks/README.md#website-revalidation), [Work directory and memory](../../docs/building-blocks/workdir-and-memory.md), [Cloud Tasks enqueue](../../docs/building-blocks/README.md#cloud-tasks-enqueue) ([all building blocks](../../docs/building-blocks/README.md))
 
