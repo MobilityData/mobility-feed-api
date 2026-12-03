@@ -19,6 +19,7 @@ import logging
 from datetime import datetime
 import requests
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.orm import Session
 
 from shared.database.database import with_db_session
@@ -43,6 +44,21 @@ from shared.helpers.task_execution.task_names import TaskName
 init_logger()
 
 FILES_ENDPOINT = os.getenv("FILES_ENDPOINT")
+
+# Errors a retry cannot fix: report data the parser or the schema rejects.
+PERMANENT_ERRORS = (DataError, IntegrityError, KeyError, TypeError, ValueError)
+
+
+def error_response(message, error):
+    """
+    Builds the response for a failed report. Cloud Tasks retries any non-2xx response,
+    so errors a retry cannot fix return 200 instead of retrying for hours.
+    """
+    if isinstance(error, PERMANENT_ERRORS):
+        logging.error("Validation report cannot be stored, not retrying: %s", message)
+        return message, 200
+    logging.error(message)
+    return message, 500
 
 
 def read_json_report(json_report_url):
@@ -295,9 +311,9 @@ def create_validation_report_entities(
                     "Validation report %s was stored concurrently: %s", report_id, error
                 )
                 return str(error), 200
-            # Otherwise fail so Cloud Tasks retries instead of dropping the report.
-            logging.error("Could not commit validation report entities: %s", error)
-            return str(error), 500
+            return error_response(
+                f"Could not commit validation report entities: {error}", error
+            )
 
         update_feed_statuses_query(db_session, [feed_stable_id])
 
@@ -330,8 +346,9 @@ def create_validation_report_entities(
     except Exception as error:
         # Without this, the session decorator would commit a partial report on exit.
         db_session.rollback()
-        logging.error("Error creating validation report entities: : %s", error)
-        return f"Error creating validation report entities: {error}", 500
+        return error_response(
+            f"Error creating validation report entities: {error}", error
+        )
     finally:
         pass
 

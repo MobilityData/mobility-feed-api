@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 from faker import Faker
 from sqlalchemy import create_engine
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from shared.database.database import with_db_session
@@ -588,14 +589,16 @@ class TestValidationReportProcessor(unittest.TestCase):
     def test_create_validation_report_entities_commit_failure(
         self, mock_get, db_session
     ):
-        """A failed commit returns 500 so the task is retried."""
+        """A commit that fails for a reason a retry can fix returns 500."""
         self._mock_report(mock_get, ["stops"])
         try:
             feed_stable_id, dataset_stable_id = self._create_feed_and_dataset(
                 db_session
             )
             with mock.patch.object(
-                db_session, "commit", side_effect=Exception("commit failed")
+                db_session,
+                "commit",
+                side_effect=OperationalError("COMMIT", {}, Exception("conn lost")),
             ):
                 _, status = create_validation_report_entities(
                     feed_stable_id, dataset_stable_id, "1.0", db_session=db_session
@@ -646,7 +649,7 @@ class TestValidationReportProcessor(unittest.TestCase):
     def test_create_validation_report_entities_error_stores_nothing(
         self, mock_get, db_session
     ):
-        """An error after the report is attached leaves no partial report behind."""
+        """A malformed report stores nothing and is not retried."""
         # The notice has no "code", so building it fails after the report is attached.
         self._mock_report(
             mock_get, ["stops"], [{"severity": "ERROR", "totalNotices": 1}]
@@ -658,7 +661,7 @@ class TestValidationReportProcessor(unittest.TestCase):
             _, status = create_validation_report_entities(
                 feed_stable_id, dataset_stable_id, "1.0"
             )
-            self.assertEqual(status, 500)
+            self.assertEqual(status, 200)
             self.assertIsNone(self._get_report(db_session, f"{dataset_stable_id}_1.0"))
         finally:
             db_session.rollback()
@@ -684,6 +687,31 @@ class TestValidationReportProcessor(unittest.TestCase):
                 sorted(feature.name for feature in report.features),
                 ["routes", "stops"],
             )
+        finally:
+            db_session.rollback()
+            db_session.close()
+
+    @mock.patch("requests.get")
+    @with_db_session(db_url=default_db_url)
+    def test_create_validation_report_entities_permanent_commit_failure(
+        self, mock_get, db_session
+    ):
+        """A commit rejected by a constraint returns 200 so it is not retried."""
+        self._mock_report(mock_get, ["stops"])
+        try:
+            feed_stable_id, dataset_stable_id = self._create_feed_and_dataset(
+                db_session
+            )
+            with mock.patch.object(
+                db_session,
+                "commit",
+                side_effect=IntegrityError("COMMIT", {}, Exception("fk violation")),
+            ):
+                _, status = create_validation_report_entities(
+                    feed_stable_id, dataset_stable_id, "1.0", db_session=db_session
+                )
+            self.assertEqual(status, 200)
+            self.assertIsNone(self._get_report(db_session, f"{dataset_stable_id}_1.0"))
         finally:
             db_session.rollback()
             db_session.close()
