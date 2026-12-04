@@ -78,6 +78,9 @@ paths:
         The dataset starts as `pending_upload`, and its conversion starts on its own once the upload finishes.
         Follow its status with `GET /v1/garage/datasets/{id}`. If the upload URL expires before the upload
         finishes, delete the dataset and call this endpoint again.
+
+        The upload URL cannot replace a file once it is uploaded. A failed upload can be retried with the same
+        URL; a retry answered with `412 Precondition Failed` means the file was already uploaded.
       operationId: uploadUserDataset
       tags:
         - "garage"

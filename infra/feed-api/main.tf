@@ -208,7 +208,7 @@ resource "google_storage_bucket" "user_datasets_bucket" {
     origin = ["*"]
     method = ["PUT"]
     # The upload must send these headers exactly as signed, so the browser's preflight needs them allowed.
-    response_header = ["Content-Type", "x-goog-content-length-range"]
+    response_header = ["Content-Type", "x-goog-content-length-range", "x-goog-if-generation-match"]
     max_age_seconds = 3600
   }
   # Safety net only. A dataset expires var.user_data_retention_days after it is created, and the API

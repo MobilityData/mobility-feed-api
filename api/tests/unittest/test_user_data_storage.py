@@ -70,7 +70,11 @@ class TestSignUpload:
         assert kwargs["method"] == "PUT"
         assert kwargs["version"] == "v4"
         assert kwargs["credentials"] == "credentials"
-        assert kwargs["headers"] == {"Content-Type": "application/zip", "x-goog-content-length-range": "1000,1000"}
+        assert kwargs["headers"] == {
+            "Content-Type": "application/zip",
+            "x-goog-content-length-range": "1000,1000",
+            "x-goog-if-generation-match": "0",
+        }
         assert upload.url == "https://signed/put"
         assert upload.method == "PUT"
         assert upload.headers == kwargs["headers"]

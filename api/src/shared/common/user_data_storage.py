@@ -87,10 +87,13 @@ def upload_url(user_id: str, dataset_id: str) -> str:
 
 
 def sign_upload(user_id: str, dataset_id: str, size_bytes: int) -> SignedUpload:
-    """A signed PUT URL for the dataset's file. GCS refuses a file of any other size than `size_bytes`."""
+    """A signed PUT URL for the dataset's file, of exactly `size_bytes`, that cannot overwrite an existing file."""
     headers = {
         "Content-Type": UPLOAD_CONTENT_TYPE,
         "x-goog-content-length-range": f"{size_bytes},{size_bytes}",
+        # Create-only: the file cannot be replaced once uploaded. A failed upload stores nothing, so it
+        # can be retried; a retry after an upload that succeeded gets 412.
+        "x-goog-if-generation-match": "0",
     }
     url = (
         _datasets_bucket()
