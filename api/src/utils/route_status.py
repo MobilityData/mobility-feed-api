@@ -17,7 +17,8 @@ def use_documented_success_status(router: APIRouter) -> APIRouter:
     for route in router.routes:
         if not isinstance(route, APIRoute):
             continue
-        success = [int(code) for code in route.responses if 200 <= int(code) < 300]
+        codes = [int(code) for code in route.responses if str(code).isdigit()]
+        success = [code for code in codes if 200 <= code < 300]
         if len(success) == 1 and success[0] != 200:
             route.status_code = success[0]
     return router

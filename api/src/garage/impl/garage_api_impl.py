@@ -14,9 +14,10 @@ from garage_gen.models.user_dataset_file import UserDatasetFile
 from garage_gen.models.user_dataset_files import UserDatasetFiles
 from garage_gen.models.user_dataset_status import UserDatasetStatus
 from shared.common.error_handling import (
-    endpoint_not_implemented,
+    request_body_required,
     user_dataset_conversion_failed,
     user_dataset_not_found,
+    user_dataset_too_large,
 )
 from shared.common import user_data_storage, user_task_state
 from shared.common.user_data_retention import expires_at, expiry_cutoff
@@ -30,6 +31,7 @@ from shared.common.user_task_state import (
 from shared.database.users_database import with_users_db_session
 from shared.users_database_gen.sqlacodegen_models import UserDataset as UserDatasetOrm
 from shared.users_database_gen.sqlacodegen_models import UserTask as UserTaskOrm
+from shared.users_database_gen.sqlacodegen_models import UserTaskFile as UserTaskFileOrm
 from shared.users_database_gen.sqlacodegen_models import t_user_task_dataset
 from user_service.impl.identity import require_user_id
 
@@ -76,9 +78,21 @@ class GarageApiImpl(BaseGarageApi):
         self, upload_user_dataset_request: UploadUserDatasetRequest, db_session: Session
     ) -> UploadUserDatasetResponse:
         user_id = require_user_id()
+        # The generated route accepts a missing body even though the spec requires one.
+        if upload_user_dataset_request is None:
+            raise_http_error(422, request_body_required)
+        size_bytes = upload_user_dataset_request.size_bytes
+        if not user_data_storage.is_upload_size_allowed(user_id, size_bytes):
+            raise_http_error(413, user_dataset_too_large)
         now = datetime.now(timezone.utc)
+        dataset_id = str(uuid.uuid4())
         dataset = UserDatasetOrm(
-            id=str(uuid.uuid4()), user_id=user_id, name=upload_user_dataset_request.name, created_at=now
+            id=dataset_id,
+            user_id=user_id,
+            filename=upload_user_dataset_request.filename,
+            url=user_data_storage.upload_url(user_id, dataset_id),
+            size_bytes=size_bytes,
+            created_at=now,
         )
         db_session.add(
             UserTaskOrm(
@@ -88,11 +102,11 @@ class GarageApiImpl(BaseGarageApi):
         db_session.flush()
         # Signed after the insert so a failed insert never hands out a URL; a failed signature
         # rolls the insert back.
-        upload = user_data_storage.sign_upload(user_id, dataset.id)
+        upload = user_data_storage.sign_upload(user_id, dataset.id, size_bytes)
         return UploadUserDatasetResponse(
             dataset=_to_api(dataset, None),
             upload=SignedUpload(
-                url=upload.url, method=upload.method, headers=upload.headers, expires_at=upload.expires_at
+                signed_url=upload.url, method=upload.method, headers=upload.headers, expires_at=upload.expires_at
             ),
         )
 
@@ -105,11 +119,30 @@ class GarageApiImpl(BaseGarageApi):
         state = user_task_state.task_states(TASK_KIND_GARAGE, [task_id]).get(task_id) if task_id else None
         files = None
         if state is not None and state.status == TRACKER_COMPLETED:
-            files = _garage_files(user_data_storage.task_files(row.user_id, task_id))
+            files = _garage_files(_task_files(db_session, task_id))
         return _to_api(row, state, files)
 
-    def delete_user_dataset(self, id: str) -> None:
-        raise_http_error(501, endpoint_not_implemented)
+    @with_users_db_session
+    def delete_user_dataset(self, id: str, db_session: Session) -> None:
+        user_id = require_user_id()
+        row = _live_datasets(db_session, user_id).filter(UserDatasetOrm.id == id).one_or_none()
+        if row is None:
+            raise_http_error(404, user_dataset_not_found)
+        # The tasks that use the dataset go with it: they cannot run again without it.
+        task_ids = [
+            task_id
+            for (task_id,) in db_session.query(t_user_task_dataset.c.task_id).filter(
+                t_user_task_dataset.c.dataset_id == row.id
+            )
+        ]
+        # Files first: if deleting them fails, the rows stay and the delete can be retried. Deleting the
+        # rows first would leave the outputs' public URLs working with nothing left to delete them by.
+        for task_id in task_ids:
+            user_data_storage.delete_task_files(user_id, task_id)
+        user_data_storage.delete_dataset_upload(user_id, row.id)
+        # Bulk deletes so the database cascades to user_task_dataset and user_task_file.
+        db_session.query(UserTaskOrm).filter(UserTaskOrm.id.in_(task_ids)).delete(synchronize_session=False)
+        db_session.query(UserDatasetOrm).filter(UserDatasetOrm.id == row.id).delete(synchronize_session=False)
 
 
 def _live_datasets(db_session: Session, user_id: str):
@@ -138,6 +171,17 @@ def _garage_task_ids(db_session: Session, dataset_ids: List[str]) -> Dict[str, s
     return {dataset_id: task_id for dataset_id, task_id in rows}
 
 
+def _task_files(db_session: Session, task_id: str) -> List[Tuple[str, str]]:
+    """The task's output files as (filename, URL), sorted by filename."""
+    rows = (
+        db_session.query(UserTaskFileOrm.filename, UserTaskFileOrm.url)
+        .filter(UserTaskFileOrm.task_id == task_id)
+        .order_by(UserTaskFileOrm.filename)
+        .all()
+    )
+    return [(filename, url) for filename, url in rows]
+
+
 def _garage_files(task_files: List[Tuple[str, str]]) -> Optional[UserDatasetFiles]:
     """The manifest and Parquet files of a Garage task's output, or None until the manifest exists."""
     urls = dict(task_files)
@@ -145,7 +189,11 @@ def _garage_files(task_files: List[Tuple[str, str]]) -> Optional[UserDatasetFile
         return None
     return UserDatasetFiles(
         manifest_url=urls[MANIFEST_FILE_NAME],
-        files=[UserDatasetFile(name=name, url=url) for name, url in task_files if name.endswith(PARQUET_SUFFIX)],
+        files=[
+            UserDatasetFile(filename=filename, url=url)
+            for filename, url in task_files
+            if filename.endswith(PARQUET_SUFFIX)
+        ],
     )
 
 
@@ -164,7 +212,7 @@ def _to_api(row: UserDatasetOrm, state: Optional[TaskState], files: Optional[Use
     reporting = status == UserDatasetStatus.RUNNING and state.status != TRACKER_FAILED
     return UserDataset(
         id=row.id,
-        name=row.name,
+        filename=row.filename,
         status=status,
         phase=state.phase if reporting else None,
         progress=state.progress if reporting else None,

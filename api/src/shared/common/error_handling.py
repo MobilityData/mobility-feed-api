@@ -31,9 +31,10 @@ garage_not_permitted: Final[str] = (
     "This feature is available to selected users only. "
     "To request access or learn more, contact us at api@mobilitydata.org"
 )
-endpoint_not_implemented: Final[str] = "This endpoint is not implemented yet."
 user_dataset_not_found: Final[str] = "Dataset not found."
+request_body_required: Final[str] = "The request body is required."
 user_dataset_conversion_failed: Final[str] = "The dataset could not be converted."
+user_dataset_too_large: Final[str] = "The file is larger than the allowed upload size."
 
 
 class InternalHTTPException(Exception):

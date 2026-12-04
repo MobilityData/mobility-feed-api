@@ -22,6 +22,10 @@ def _router():
     def ambiguous():
         return {}
 
+    @router.post("/default", responses={201: {"description": "Created"}, "default": {"description": "Error"}})
+    def default():
+        return {}
+
     return router
 
 
@@ -32,3 +36,4 @@ def test_sets_the_only_documented_success_status():
     assert status_by_path["/deleted"] == 204
     assert status_by_path["/ok"] is None
     assert status_by_path["/ambiguous"] is None
+    assert status_by_path["/default"] == 201

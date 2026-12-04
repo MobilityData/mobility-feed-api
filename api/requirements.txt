@@ -8,6 +8,9 @@ click==8.0.2
 dnspython==2.6.1
 email-validator==2.0.0
 fastapi==0.165.0
+# fastapi 0.165 calls opentelemetry._logs.get_logger positionally, which 1.46 made keyword-only.
+opentelemetry-api<1.46
+opentelemetry-sdk<1.46
 google-auth
 google-cloud-logging==3.17.1
 graphene==2.1.8

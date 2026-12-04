@@ -16,7 +16,7 @@ import os
 import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Tuple
+from typing import Dict
 
 import google.auth
 from google.auth import impersonated_credentials
@@ -30,8 +30,6 @@ from shared.common.user_data_paths import (
 
 UPLOAD_URL_TTL = timedelta(minutes=15)
 UPLOAD_CONTENT_TYPE = "application/zip"
-# Default maximum size of an uploaded file, overridable with USER_DATASET_MAX_UPLOAD_BYTES.
-DEFAULT_MAX_UPLOAD_BYTES = 500 * 1024 * 1024
 _STORAGE_SCOPE = "https://www.googleapis.com/auth/devstorage.read_write"
 _PUBLIC_URL_BASE = "https://storage.googleapis.com"
 
@@ -42,10 +40,6 @@ class SignedUpload:
     method: str
     headers: Dict[str, str]
     expires_at: datetime
-
-
-def max_upload_bytes() -> int:
-    return int(os.getenv("USER_DATASET_MAX_UPLOAD_BYTES", DEFAULT_MAX_UPLOAD_BYTES))
 
 
 @functools.lru_cache(maxsize=1)
@@ -63,9 +57,13 @@ def _client() -> storage.Client:
     return storage.Client(project=os.getenv("PROJECT_ID"), credentials=_signing_credentials())
 
 
+def _datasets_bucket_name() -> str:
+    return os.environ["USER_DATASETS_BUCKET_NAME"]
+
+
 def _datasets_bucket() -> storage.Bucket:
     """The private bucket holding uploads."""
-    return _client().bucket(os.environ["USER_DATASETS_BUCKET_NAME"])
+    return _client().bucket(_datasets_bucket_name())
 
 
 def _task_outputs_bucket() -> storage.Bucket:
@@ -77,11 +75,22 @@ def public_url(bucket_name: str, object_name: str) -> str:
     return f"{_PUBLIC_URL_BASE}/{bucket_name}/{urllib.parse.quote(object_name)}"
 
 
-def sign_upload(user_id: str, dataset_id: str) -> SignedUpload:
-    """A signed PUT URL for the dataset's file. GCS refuses an empty file or one over the maximum size."""
+def is_upload_size_allowed(user_id: str, size_bytes: int) -> bool:
+    """Whether the user may upload a file of `size_bytes`."""
+    # TBD: size limit for MVP.
+    return True
+
+
+def upload_url(user_id: str, dataset_id: str) -> str:
+    """The URL of the dataset's file in the private datasets bucket. Not readable by users."""
+    return public_url(_datasets_bucket_name(), upload_object_name(user_id, dataset_id))
+
+
+def sign_upload(user_id: str, dataset_id: str, size_bytes: int) -> SignedUpload:
+    """A signed PUT URL for the dataset's file. GCS refuses a file of any other size than `size_bytes`."""
     headers = {
         "Content-Type": UPLOAD_CONTENT_TYPE,
-        "x-goog-content-length-range": f"1,{max_upload_bytes()}",
+        "x-goog-content-length-range": f"{size_bytes},{size_bytes}",
     }
     url = (
         _datasets_bucket()
@@ -95,14 +104,6 @@ def sign_upload(user_id: str, dataset_id: str) -> SignedUpload:
         )
     )
     return SignedUpload(url=url, method="PUT", headers=headers, expires_at=datetime.now(timezone.utc) + UPLOAD_URL_TTL)
-
-
-def task_files(user_id: str, task_id: str) -> List[Tuple[str, str]]:
-    """The task's output files as (name relative to the task, public URL), sorted by name."""
-    bucket = _task_outputs_bucket()
-    prefix = task_files_prefix(user_id, task_id)
-    names = sorted(blob.name[len(prefix) :] for blob in bucket.list_blobs(prefix=prefix))
-    return [(name, public_url(bucket.name, f"{prefix}{name}")) for name in names]
 
 
 def delete_dataset_upload(user_id: str, dataset_id: str) -> int:

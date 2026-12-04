@@ -16,11 +16,12 @@ from sqlalchemy.exc import IntegrityError
 from garage.impl.garage_api_impl import TASK_KIND_GARAGE
 from main import app
 from shared.common import user_data_storage
-from shared.common.error_handling import user_dataset_conversion_failed
+from shared.common.error_handling import user_dataset_conversion_failed, user_dataset_too_large
+from shared.common.user_data_paths import upload_object_name
 from shared.database.database import Database
 from shared.database.users_database import UsersDatabase
 from shared.database_gen.sqlacodegen_models import TaskExecutionLog
-from shared.users_database_gen.sqlacodegen_models import AppUser, UserDataset, UserTask
+from shared.users_database_gen.sqlacodegen_models import AppUser, UserDataset, UserTask, UserTaskFile
 
 # Test databases, matching the Liquibase targets in the CI "Run tests" job.
 USERS_TEST_DATABASE_URL = "postgresql://postgres:postgres@localhost:54320/MobilityDatabaseUsersTest"
@@ -101,6 +102,11 @@ def retention_30_days(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def datasets_bucket_name(monkeypatch):
+    monkeypatch.setenv("USER_DATASETS_BUCKET_NAME", "user-datasets")
+
+
+@pytest.fixture(autouse=True)
 def garage_access():
     """Grant every caller the Garage flag; access itself is tested separately."""
     with patch("garage.impl.garage_access.UsersDatabase") as users_database, patch(
@@ -114,10 +120,17 @@ def _headers(user_id):
     return {"x-goog-authenticated-user-id": f"accounts.google.com:{user_id}"}
 
 
-def _add_dataset(db, user_id, name="feed", created_at=None):
+def _add_dataset(db, user_id, filename="feed.zip", created_at=None):
     """Adds a dataset and its Garage task, as the upload does. Returns (dataset id, task id)."""
     created_at = created_at or datetime.now(timezone.utc)
-    dataset = UserDataset(id=str(uuid.uuid4()), user_id=user_id, name=name, created_at=created_at)
+    dataset = UserDataset(
+        id=str(uuid.uuid4()),
+        user_id=user_id,
+        filename=filename,
+        url="https://storage.googleapis.com/datasets/source.zip",
+        size_bytes=1024,
+        created_at=created_at,
+    )
     task = UserTask(
         id=str(uuid.uuid4()), user_id=user_id, kind=TASK_KIND_GARAGE, created_at=created_at, datasets=[dataset]
     )
@@ -127,6 +140,14 @@ def _add_dataset(db, user_id, name="feed", created_at=None):
     return dataset_id, task_id
 
 
+def _add_task_files(db, task_id, files):
+    """Records the task's output files as (filename, URL), as the worker does when the task completes."""
+    with db.start_db_session() as session:
+        session.add_all(
+            UserTaskFile(task_id=task_id, filename=filename, url=url, size_bytes=1) for filename, url in files
+        )
+
+
 client = TestClient(app)
 
 
@@ -134,19 +155,27 @@ class TestUpload:
     def test_creates_dataset_and_garage_task_and_returns_signed_upload(self, db, make_user):
         user_id = make_user()
         with patch.object(user_data_storage, "sign_upload", return_value=SIGNED_UPLOAD) as sign_upload:
-            response = client.post("/v1/garage/datasets:upload", json={"name": "my feed"}, headers=_headers(user_id))
+            response = client.post(
+                "/v1/garage/datasets:upload",
+                json={"filename": "my-feed.zip", "size_bytes": 2048},
+                headers=_headers(user_id),
+            )
 
         assert response.status_code == 201
         body = response.json()
-        assert body["dataset"]["name"] == "my feed"
+        assert body["dataset"]["filename"] == "my-feed.zip"
+        assert body["dataset"]["size_bytes"] == 2048
         assert body["dataset"]["status"] == "pending_upload"
-        assert body["upload"]["url"] == SIGNED_UPLOAD.url
+        assert body["upload"]["signed_url"] == SIGNED_UPLOAD.url
         assert body["upload"]["method"] == "PUT"
         assert body["upload"]["headers"] == SIGNED_UPLOAD.headers
-        sign_upload.assert_called_once_with(user_id, body["dataset"]["id"])
+        sign_upload.assert_called_once_with(user_id, body["dataset"]["id"], 2048)
         with db.start_db_session() as session:
             dataset = session.get(UserDataset, body["dataset"]["id"])
             assert dataset.user_id == user_id
+            assert (
+                dataset.url == f"https://storage.googleapis.com/user-datasets/{upload_object_name(user_id, dataset.id)}"
+            )
             assert [(task.kind, task.user_id) for task in dataset.tasks] == [(TASK_KIND_GARAGE, user_id)]
 
     def test_signing_failure_creates_nothing(self, db, make_user):
@@ -154,13 +183,33 @@ class TestUpload:
         failing_client = TestClient(app, raise_server_exceptions=False)
         with patch.object(user_data_storage, "sign_upload", side_effect=RuntimeError("IAM unavailable")):
             response = failing_client.post(
-                "/v1/garage/datasets:upload", json={"name": "my feed"}, headers=_headers(user_id)
+                "/v1/garage/datasets:upload",
+                json={"filename": "my-feed.zip", "size_bytes": 2048},
+                headers=_headers(user_id),
             )
 
         assert response.status_code == 500
         with db.start_db_session() as session:
             assert session.query(UserDataset).filter(UserDataset.user_id == user_id).count() == 0
             assert session.query(UserTask).filter(UserTask.user_id == user_id).count() == 0
+
+    def test_size_not_allowed_is_413_and_creates_nothing(self, db, make_user):
+        user_id = make_user()
+        with patch.object(user_data_storage, "is_upload_size_allowed", return_value=False) as allowed, patch.object(
+            user_data_storage, "sign_upload"
+        ) as sign_upload:
+            response = client.post(
+                "/v1/garage/datasets:upload",
+                json={"filename": "my-feed.zip", "size_bytes": 2048},
+                headers=_headers(user_id),
+            )
+
+        assert response.status_code == 413
+        assert response.json() == {"detail": user_dataset_too_large}
+        allowed.assert_called_once_with(user_id, 2048)
+        sign_upload.assert_not_called()
+        with db.start_db_session() as session:
+            assert session.query(UserDataset).filter(UserDataset.user_id == user_id).count() == 0
 
 
 class TestList:
@@ -224,7 +273,8 @@ class TestList:
     def test_latest_tracker_run_wins(self, db, make_user, track):
         user_id = make_user()
         _, task_id = _add_dataset(db, user_id)
-        track(task_id, "failed", run_id="1", triggered_at=datetime.now() - timedelta(hours=1))
+        # The older run still heartbeats, which makes its triggered_at the newest: the newer run still wins.
+        track(task_id, "in_progress", run_id="1", triggered_at=datetime.now() + timedelta(hours=1))
         track(task_id, "completed", run_id="2")
 
         response = client.get("/v1/garage/datasets", headers=_headers(user_id))
@@ -261,45 +311,48 @@ class TestSchema:
 class TestGet:
     def test_returns_own_dataset_without_files_until_ready(self, db, make_user):
         user_id = make_user()
-        dataset_id, _ = _add_dataset(db, user_id, "mine")
-        with patch.object(user_data_storage, "task_files") as task_files:
-            response = client.get(f"/v1/garage/datasets/{dataset_id}", headers=_headers(user_id))
+        dataset_id, _ = _add_dataset(db, user_id, "mine.zip")
+        response = client.get(f"/v1/garage/datasets/{dataset_id}", headers=_headers(user_id))
 
         assert response.status_code == 200
-        assert response.json()["name"] == "mine"
+        assert response.json()["filename"] == "mine.zip"
         assert response.json()["status"] == "pending_upload"
         created_at = datetime.fromisoformat(response.json()["created_at"])
         assert datetime.fromisoformat(response.json()["expires_at"]) == created_at + timedelta(days=30)
         assert response.json()["files"] is None
-        task_files.assert_not_called()
 
     def test_ready_dataset_returns_its_manifest_and_parquet_urls(self, db, make_user, track):
         user_id = make_user()
         dataset_id, task_id = _add_dataset(db, user_id)
         track(task_id, "completed")
-        stored = [
-            ("manifest.json", "https://storage.googleapis.com/manifest"),
-            ("notes.txt", "https://storage.googleapis.com/notes"),
-            ("stops.parquet", "https://storage.googleapis.com/stops"),
-        ]
-        with patch.object(user_data_storage, "task_files", return_value=stored) as task_files:
-            response = client.get(f"/v1/garage/datasets/{dataset_id}", headers=_headers(user_id))
+        _add_task_files(
+            db,
+            task_id,
+            [
+                ("stops.parquet", "https://storage.googleapis.com/stops"),
+                ("manifest.json", "https://storage.googleapis.com/manifest"),
+                ("notes.txt", "https://storage.googleapis.com/notes"),
+                ("agency.parquet", "https://storage.googleapis.com/agency"),
+            ],
+        )
+        response = client.get(f"/v1/garage/datasets/{dataset_id}", headers=_headers(user_id))
 
         assert response.status_code == 200
         assert response.json()["status"] == "ready"
         assert response.json()["files"] == {
             "manifest_url": "https://storage.googleapis.com/manifest",
-            "files": [{"name": "stops.parquet", "url": "https://storage.googleapis.com/stops"}],
+            "files": [
+                {"filename": "agency.parquet", "url": "https://storage.googleapis.com/agency"},
+                {"filename": "stops.parquet", "url": "https://storage.googleapis.com/stops"},
+            ],
         }
-        task_files.assert_called_once_with(user_id, task_id)
 
     def test_ready_dataset_without_manifest_has_no_files(self, db, make_user, track):
         user_id = make_user()
         dataset_id, task_id = _add_dataset(db, user_id)
         track(task_id, "completed")
-        stored = [("stops.parquet", "https://storage.googleapis.com/stops")]
-        with patch.object(user_data_storage, "task_files", return_value=stored):
-            response = client.get(f"/v1/garage/datasets/{dataset_id}", headers=_headers(user_id))
+        _add_task_files(db, task_id, [("stops.parquet", "https://storage.googleapis.com/stops")])
+        response = client.get(f"/v1/garage/datasets/{dataset_id}", headers=_headers(user_id))
 
         assert response.status_code == 200
         assert response.json()["files"] is None
@@ -323,3 +376,68 @@ class TestGet:
     def test_unknown_dataset_is_404(self, db, make_user):
         response = client.get(f"/v1/garage/datasets/{uuid.uuid4()}", headers=_headers(make_user()))
         assert response.status_code == 404
+
+
+@pytest.fixture
+def storage():
+    """The bucket deletions, mocked; each returns how many objects it deleted."""
+    with patch.object(user_data_storage, "delete_task_files", return_value=1) as delete_task_files, patch.object(
+        user_data_storage, "delete_dataset_upload", return_value=1
+    ) as delete_dataset_upload:
+        yield delete_task_files, delete_dataset_upload
+
+
+class TestDelete:
+    def test_deletes_the_dataset_its_tasks_and_their_files(self, db, make_user, storage):
+        delete_task_files, delete_dataset_upload = storage
+        user_id = make_user()
+        dataset_id, task_id = _add_dataset(db, user_id)
+        kept_dataset_id, kept_task_id = _add_dataset(db, user_id)
+        _add_task_files(db, task_id, [("stops.parquet", "https://storage.googleapis.com/stops")])
+
+        response = client.delete(f"/v1/garage/datasets/{dataset_id}", headers=_headers(user_id))
+
+        assert response.status_code == 204
+        delete_task_files.assert_called_once_with(user_id, task_id)
+        delete_dataset_upload.assert_called_once_with(user_id, dataset_id)
+        with db.start_db_session() as session:
+            assert session.get(UserDataset, dataset_id) is None
+            assert session.get(UserTask, task_id) is None
+            assert session.query(UserTaskFile).filter(UserTaskFile.task_id == task_id).count() == 0
+            assert session.get(UserDataset, kept_dataset_id) is not None
+            assert session.get(UserTask, kept_task_id) is not None
+        assert client.get(f"/v1/garage/datasets/{dataset_id}", headers=_headers(user_id)).status_code == 404
+
+    def test_storage_failure_keeps_the_rows_so_the_delete_can_be_retried(self, db, make_user, storage):
+        delete_task_files, _ = storage
+        delete_task_files.side_effect = RuntimeError("GCS unavailable")
+        user_id = make_user()
+        dataset_id, task_id = _add_dataset(db, user_id)
+        failing_client = TestClient(app, raise_server_exceptions=False)
+
+        response = failing_client.delete(f"/v1/garage/datasets/{dataset_id}", headers=_headers(user_id))
+
+        assert response.status_code == 500
+        with db.start_db_session() as session:
+            assert session.get(UserDataset, dataset_id) is not None
+            assert session.get(UserTask, task_id) is not None
+
+    @pytest.mark.parametrize("owner", ["other user", "expired", "unknown"])
+    def test_a_dataset_the_user_cannot_see_is_404_and_untouched(self, db, make_user, storage, owner):
+        delete_task_files, delete_dataset_upload = storage
+        user_id = make_user()
+        if owner == "other user":
+            dataset_id, _ = _add_dataset(db, make_user())
+        elif owner == "expired":
+            dataset_id, _ = _add_dataset(db, user_id, created_at=datetime.now(timezone.utc) - timedelta(days=31))
+        else:
+            dataset_id = str(uuid.uuid4())
+
+        response = client.delete(f"/v1/garage/datasets/{dataset_id}", headers=_headers(user_id))
+
+        assert response.status_code == 404
+        delete_task_files.assert_not_called()
+        delete_dataset_upload.assert_not_called()
+        if owner != "unknown":
+            with db.start_db_session() as session:
+                assert session.get(UserDataset, dataset_id) is not None

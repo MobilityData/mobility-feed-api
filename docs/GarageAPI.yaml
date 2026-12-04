@@ -10,7 +10,7 @@ info:
     straight to storage through a signed URL and never pass through this API; the uploaded file is never
     readable.
 
-    Beta: these endpoints may change without notice. Deleting a dataset is not implemented yet.
+    Beta: these endpoints may change without notice.
 
     Every endpoint requires a Mobility Database access token, sent as a bearer token in the HTTP header.
     This feature is available to selected users. To request access or learn more, contact us at
@@ -37,8 +37,6 @@ servers:
 tags:
   - name: "garage"
     description: "The authenticated user's datasets."
-  - name: "beta"
-    description: "Beta endpoints of the API."
 
 paths:
   /v1/garage/datasets:
@@ -48,7 +46,6 @@ paths:
       operationId: getUserDatasets
       tags:
         - "garage"
-        - "beta"
       security:
         - Authentication: []
       parameters:
@@ -75,16 +72,15 @@ paths:
       description: |
         Creates a dataset and returns where to upload its file: a signed upload URL, the HTTP method and
         headers the upload must use, and when the URL expires. The client uploads the GTFS file straight to
-        that URL; the file never passes through this API. The upload URL only accepts files up to the maximum
-        size, so check the file's size before uploading.
+        that URL; the file never passes through this API. The upload URL only accepts a file of exactly
+        `size_bytes`.
 
         The dataset starts as `pending_upload`, and its conversion starts on its own once the upload finishes.
         Follow its status with `GET /v1/garage/datasets/{id}`. If the upload URL expires before the upload
-        finishes, call this endpoint again.
+        finishes, delete the dataset and call this endpoint again.
       operationId: uploadUserDataset
       tags:
         - "garage"
-        - "beta"
       security:
         - Authentication: []
       requestBody:
@@ -100,6 +96,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/UploadUserDatasetResponse"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
         "422":
           $ref: "#/components/responses/UnprocessableEntity"
         "401":
@@ -119,7 +117,6 @@ paths:
       operationId: getUserDataset
       tags:
         - "garage"
-        - "beta"
       security:
         - Authentication: []
       responses:
@@ -137,11 +134,12 @@ paths:
           $ref: "#/components/responses/NotFound"
     delete:
       summary: Delete a dataset
-      description: Deletes one of the user's datasets and its files.
+      description: |
+        Deletes one of the user's datasets, its uploaded file, and the processing of it, such as its converted
+        files. The URLs of the dataset's files stop working.
       operationId: deleteUserDataset
       tags:
         - "garage"
-        - "beta"
       security:
         - Authentication: []
       responses:
@@ -153,8 +151,6 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
-        "501":
-          $ref: "#/components/responses/NotImplemented"
 
 components:
   parameters:
@@ -209,8 +205,8 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
-    NotImplemented:
-      description: The endpoint is not implemented yet.
+    PayloadTooLarge:
+      description: The file is larger than the allowed upload size.
       content:
         application/json:
           schema:
@@ -222,19 +218,19 @@ components:
       description: A user's dataset.
       required:
         - id
-        - name
+        - filename
         - status
+        - size_bytes
         - created_at
-        - expires_at
       properties:
         id:
           type: string
           description: The dataset's ID.
           example: 3f1c2d9e-8b7a-4c5d-9e0f-1a2b3c4d5e6f
-        name:
+        filename:
           type: string
-          description: The name the user gave the dataset.
-          example: Agency schedule, spring service
+          description: The name of the uploaded file.
+          example: agency-spring-service.zip
         status:
           $ref: "#/components/schemas/UserDatasetStatus"
         phase:
@@ -258,8 +254,7 @@ components:
         size_bytes:
           type: integer
           format: int64
-          nullable: true
-          description: The size of the uploaded file in bytes. Set once the upload finishes.
+          description: The size of the file in bytes, as given when the dataset was created.
           example: 10485760
         created_at:
           type: string
@@ -268,7 +263,10 @@ components:
         expires_at:
           type: string
           format: date-time
-          description: When the dataset and its files are deleted. The dataset is no longer returned after this date.
+          nullable: true
+          description: |
+            When the dataset and its files are deleted. The dataset is no longer returned after this date. Not set
+            if the dataset does not expire.
         files:
           description: |
             Public URLs of the dataset's files. Returned by `GET /v1/garage/datasets/{id}` when the status
@@ -295,14 +293,22 @@ components:
       type: object
       description: The dataset to upload.
       required:
-        - name
+        - filename
+        - size_bytes
       properties:
-        name:
+        filename:
           type: string
           minLength: 1
           maxLength: 200
-          description: A name for the dataset.
-          example: Agency schedule, spring service
+          description: The name of the file to upload.
+          example: agency-spring-service.zip
+        size_bytes:
+          type: integer
+          format: int64
+          minimum: 1
+          description: |
+            The size of the file to upload, in bytes. The upload must send a file of exactly this size.
+          example: 10485760
 
     UploadUserDatasetResponse:
       type: object
@@ -320,12 +326,12 @@ components:
       type: object
       description: A signed URL to upload the dataset's file to.
       required:
-        - url
+        - signed_url
         - method
         - headers
         - expires_at
       properties:
-        url:
+        signed_url:
           type: string
           format: uri
           description: The signed upload URL.
@@ -365,10 +371,10 @@ components:
       type: object
       description: One Parquet file of a dataset.
       required:
-        - name
+        - filename
         - url
       properties:
-        name:
+        filename:
           type: string
           description: The file's name.
           example: stops.parquet

@@ -235,7 +235,7 @@ jobs:
             --project         "${{ env.PROJECT_ID }}" \
             --service-account "${{ vars.DEV_MOBILITY_FEEDS_DEPLOYER_SERVICE_ACCOUNT }}" \
             --update-secrets  "FEEDS_DATABASE_URL=DEV_FEEDS_DATABASE_URL:latest,USERS_DATABASE_URL=DEV_USERS_DATABASE_URL:latest,S2S_JWT_SECRET=DEV_S2S_JWT_SECRET:latest" \
-            --set-env-vars    "PROJECT_ID=${{ env.PROJECT_ID }}" \
+            --set-env-vars    "PROJECT_ID=${{ env.PROJECT_ID }},USER_DATASETS_BUCKET_NAME=mobility-feeds-user-datasets-dev,USER_TASK_OUTPUTS_BUCKET_NAME=mobility-feeds-user-task-outputs-dev,USER_DATA_SERVICE_ACCOUNT=user-data-storage@${{ env.PROJECT_ID }}.iam.gserviceaccount.com" \
             --vpc-connector   "projects/${{ env.VPC_CONNECTOR_PROJECT }}/locations/${{ env.REGION }}/connectors/${{ env.VPC_CONNECTOR }}" \
             --vpc-egress      private-ranges-only
 

@@ -44,9 +44,10 @@ def task_states(task_name: str, task_ids: List[str], db_session: Session) -> Dic
     rows = (
         db_session.query(TaskExecutionLog)
         .filter(TaskExecutionLog.task_name == task_name, TaskExecutionLog.entity_id.in_(task_ids))
-        # One row per task: a task retried under a new run_id (converter version) has several.
+        # One row per task: a task retried under a new run_id (converter version) has several. The newest
+        # run is the last inserted; triggered_at cannot tell, as heartbeats rewrite it.
         .distinct(TaskExecutionLog.entity_id)
-        .order_by(TaskExecutionLog.entity_id, TaskExecutionLog.triggered_at.desc(), TaskExecutionLog.id.desc())
+        .order_by(TaskExecutionLog.entity_id, TaskExecutionLog.id.desc())
         .all()
     )
     return {row.entity_id: _state(row) for row in rows}

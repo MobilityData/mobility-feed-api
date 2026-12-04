@@ -5,10 +5,10 @@ from fastapi.testclient import TestClient
 
 from garage.impl.garage_access import GARAGE_FEATURE_FLAG_ID
 from main import app
-from shared.common.error_handling import endpoint_not_implemented, garage_not_permitted
+from shared.common.error_handling import garage_not_permitted
 
 USER_HEADERS = {"x-goog-authenticated-user-id": "accounts.google.com:user-1"}
-UPLOAD_BODY = {"name": "my feed"}
+UPLOAD_BODY = {"filename": "my-feed.zip", "size_bytes": 1024}
 
 # Every Garage endpoint, as (method, path, json body).
 ENDPOINTS = [
@@ -57,17 +57,25 @@ def test_guest_is_403(method, path, body, flag_enabled):
     flag_enabled.assert_not_called()
 
 
-def test_delete_is_501(flag_enabled):
-    flag_enabled.return_value = True
-    response = client.delete("/v1/garage/datasets/ds-1", headers=USER_HEADERS)
-    assert response.status_code == 501
-    assert response.json() == {"detail": endpoint_not_implemented}
-
-
-@pytest.mark.parametrize("body", [{}, {"name": ""}, {"name": "x" * 201}])
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"filename": "my-feed.zip"},
+        {"filename": "", "size_bytes": 1024},
+        {"filename": "x" * 201, "size_bytes": 1024},
+        {"filename": "my-feed.zip", "size_bytes": 0},
+    ],
+)
 def test_invalid_body_is_422(body, flag_enabled):
     flag_enabled.return_value = True
     response = client.post("/v1/garage/datasets:upload", json=body, headers=USER_HEADERS)
+    assert response.status_code == 422
+
+
+def test_missing_body_is_422(flag_enabled):
+    flag_enabled.return_value = True
+    response = client.post("/v1/garage/datasets:upload", headers=USER_HEADERS)
     assert response.status_code == 422
 
 

@@ -50,44 +50,33 @@ def task_outputs_bucket():
         yield bucket
 
 
+def test_upload_url_is_the_url_of_the_upload_object(monkeypatch):
+    monkeypatch.setenv("USER_DATASETS_BUCKET_NAME", "user-datasets")
+    assert (
+        user_data_storage.upload_url("user-1", "ds-1")
+        == f"https://storage.googleapis.com/user-datasets/{upload_object_name('user-1', 'ds-1')}"
+    )
+
+
 class TestSignUpload:
-    def test_signs_a_size_limited_put_for_the_upload_object(self, datasets_bucket, monkeypatch):
-        monkeypatch.setenv("USER_DATASET_MAX_UPLOAD_BYTES", "1000")
+    def test_signs_a_put_of_exactly_the_declared_size_for_the_upload_object(self, datasets_bucket):
         blob = datasets_bucket.blob.return_value
         blob.generate_signed_url.return_value = "https://signed/put"
 
-        upload = user_data_storage.sign_upload("user-1", "ds-1")
+        upload = user_data_storage.sign_upload("user-1", "ds-1", 1000)
 
         datasets_bucket.blob.assert_called_once_with(upload_object_name("user-1", "ds-1"))
         kwargs = blob.generate_signed_url.call_args.kwargs
         assert kwargs["method"] == "PUT"
         assert kwargs["version"] == "v4"
         assert kwargs["credentials"] == "credentials"
-        assert kwargs["headers"] == {"Content-Type": "application/zip", "x-goog-content-length-range": "1,1000"}
+        assert kwargs["headers"] == {"Content-Type": "application/zip", "x-goog-content-length-range": "1000,1000"}
         assert upload.url == "https://signed/put"
         assert upload.method == "PUT"
         assert upload.headers == kwargs["headers"]
 
-    def test_default_max_size(self, monkeypatch):
-        monkeypatch.delenv("USER_DATASET_MAX_UPLOAD_BYTES", raising=False)
-        assert user_data_storage.max_upload_bytes() == user_data_storage.DEFAULT_MAX_UPLOAD_BYTES
 
-
-class TestTaskFiles:
-    def test_public_urls_of_every_output_file_sorted_by_name(self, task_outputs_bucket):
-        prefix = task_files_prefix("user-1", "task-1")
-        task_outputs_bucket.list_blobs.return_value = [_blob(f"{prefix}b.parquet"), _blob(f"{prefix}a/report.json")]
-
-        files = user_data_storage.task_files("user-1", "task-1")
-
-        task_outputs_bucket.list_blobs.assert_called_once_with(prefix=prefix)
-        base = f"https://storage.googleapis.com/task-outputs/{prefix}"
-        assert files == [("a/report.json", f"{base}a/report.json"), ("b.parquet", f"{base}b.parquet")]
-
-    def test_no_output_yet(self, task_outputs_bucket):
-        task_outputs_bucket.list_blobs.return_value = []
-        assert user_data_storage.task_files("user-1", "task-1") == []
-
+class TestPublicUrl:
     def test_object_names_are_url_encoded(self):
         assert (
             user_data_storage.public_url("task-outputs", "k/tasks/task-1/my file.parquet")
