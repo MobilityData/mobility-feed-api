@@ -46,7 +46,7 @@ from shared.users_database_gen.sqlacodegen_models import (
 logger = logging.getLogger(__name__)
 
 
-def clear_transactional_block(email: str) -> None:
+def clear_transactional_block(email: str, user_id: str) -> None:
     """Remove the user from Brevo's transactional blocklist when they opt in to a notification.
 
     A block (usually the user's own "unsubscribe" click in a notification email) drops every
@@ -59,9 +59,9 @@ def clear_transactional_block(email: str) -> None:
         return
     try:
         if unblock_transactional_contact(email):
-            logger.info("Cleared the Brevo transactional block of %s on opt-in", email)
+            logger.info("Cleared the Brevo transactional block of user %s on opt-in", user_id)
     except (RuntimeError, sib_api_v3_sdk.rest.ApiException, urllib3.exceptions.HTTPError, OSError) as exc:
-        logger.warning("Could not clear the Brevo transactional block of %s: %s", email, exc)
+        logger.warning("Could not clear the Brevo transactional block of user %s: %s", user_id, exc)
 
 
 # Shared 403 detail returned when a user lacks the feature flag gating a subscription action.
