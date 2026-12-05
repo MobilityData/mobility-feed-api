@@ -32,6 +32,12 @@ from shared.helpers.sizing import Size, Tier
 
 MIB = 1024**2
 
+# The run id of every Parquet build's tracking rows: the builder writes under it and the
+# Operations API reads status under it. The builder derives it from the gtfs-garage-core
+# it pins and its tests check the two agree, so a core release that changes the files
+# fails there until this is bumped with it.
+PARQUET_CONVERTER_VERSION = "core-2"
+
 # Routing table for the build workers. The measure is the largest single uncompressed
 # file in the dataset, because the builder's in-memory volume holds one at a time, so
 # that file is what decides whether a build fits. Totals are the wrong signal: a feed of

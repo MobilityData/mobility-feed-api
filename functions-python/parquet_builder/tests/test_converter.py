@@ -15,11 +15,11 @@
 #
 """The properties a Parquet reader depends on, pinned.
 
-These exist because the conversion is reproduced here rather than imported from
-gtfs-garage, so nothing else would notice if the output drifted from what its reader
-expects. Two of them fail silently rather than loudly if broken, which is the whole
-reason they are asserted: a typed column breaks filtering but still renders, and an
-empty string where a NULL belongs makes "is empty" quietly miss rows.
+The SQL is gtfs-garage-core's, but a core upgrade lands here without anyone reading its
+diff, so the properties the viewer depends on are asserted against the builder's own
+output. Two of them fail silently rather than loudly if broken: a typed column breaks
+filtering but still renders, and an empty string where a NULL belongs makes "is empty"
+quietly miss rows.
 """
 
 import json
@@ -29,6 +29,7 @@ import pytest
 
 from converter import (
     MANIFEST,
+    PARQUET_CONVERTER_VERSION,
     SourceFacts,
     _ident,
     convert_to_parquet,
@@ -373,3 +374,60 @@ def test_output_reopens_as_a_parquet_feed(feed, tmp_path):
         ]
     finally:
         con.close()
+
+
+def test_lines_are_exact_by_position_when_every_record_is_one_line(feed, tmp_path):
+    out = tmp_path / "parquet"
+    tables = {t.name: t for t in convert_to_parquet(feed, out)}
+
+    assert tables["stops"].lines == "exact"
+    con = duckdb.connect(database=":memory:")
+    try:
+        columns = [
+            row[0]
+            for row in con.execute(
+                f"DESCRIBE SELECT * FROM read_parquet('{out / 'stops.parquet'}')"
+            ).fetchall()
+        ]
+    finally:
+        con.close()
+    assert "_line" not in columns
+
+
+def test_a_record_spanning_lines_is_stored_with_its_line(feed, tmp_path):
+    # 1 header | 2-3 one record | 4
+    (feed / "stops.txt").write_text(
+        'stop_id,stop_name,stop_desc\nS1,First,"two\nlines"\nS2,Second,plain\n'
+    )
+    out = tmp_path / "parquet"
+    tables = {t.name: t for t in convert_to_parquet(feed, out)}
+
+    assert tables["stops"].lines == "exact"
+    assert tables["stops"].columns == 3
+    con = duckdb.connect(database=":memory:")
+    try:
+        assert con.execute(
+            f"SELECT stop_id, _line FROM read_parquet('{out / 'stops.parquet'}') "
+            "ORDER BY _line"
+        ).fetchall() == [("S1", 3), ("S2", 4)]
+    finally:
+        con.close()
+    assert sorted(p.name for p in out.iterdir()) == [
+        "agency.parquet",
+        MANIFEST,
+        "routes.parquet",
+        "stops.parquet",
+    ]
+
+
+def test_the_manifest_records_lines_and_the_converter_version(feed, tmp_path):
+    (feed / "locations.geojson").write_text(LOCATIONS)
+    out = tmp_path / "parquet"
+    convert_to_parquet(feed, out)
+
+    manifest = json.loads((out / MANIFEST).read_text())
+
+    assert manifest["converter_version"] == PARQUET_CONVERTER_VERSION
+    lines = {t["name"]: t.get("lines") for t in manifest["tables"]}
+    assert lines["stops"] == "exact"
+    assert lines["locations"] is None
