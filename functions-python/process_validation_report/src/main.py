@@ -18,6 +18,8 @@ import os
 import logging
 from datetime import datetime
 import requests
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.orm import Session
 
 from shared.database.database import with_db_session
@@ -43,6 +45,21 @@ init_logger()
 
 FILES_ENDPOINT = os.getenv("FILES_ENDPOINT")
 
+# Errors a retry cannot fix: report data the parser or the schema rejects.
+PERMANENT_ERRORS = (DataError, IntegrityError, KeyError, TypeError, ValueError)
+
+
+def error_response(message, error):
+    """
+    Builds the response for a failed report. Cloud Tasks retries any non-2xx response,
+    so errors a retry cannot fix return 200 instead of retrying for hours.
+    """
+    if isinstance(error, PERMANENT_ERRORS):
+        logging.error("Validation report cannot be stored, not retrying: %s", message)
+        return message, 200
+    logging.error(message)
+    return message, 500
+
 
 def read_json_report(json_report_url):
     """
@@ -57,17 +74,16 @@ def read_json_report(json_report_url):
 
 def get_feature(feature_name, session):
     """
-    Retrieves a Feature object by its name from the database.
-    If the feature does not exist, it creates a new one.
+    Retrieves a Feature object by its name from the database, creating it if needed.
+    The insert ignores conflicts so concurrent reports adding the same new feature
+    do not fail each other's commit.
 
     :param feature_name: Name of the feature
     :param session: Database session instance
     :return: Feature instance
     """
-    feature = session.query(Feature).filter(Feature.name == feature_name).first()
-    if not feature:
-        feature = Feature(name=feature_name)
-    return feature
+    session.execute(insert(Feature).values(name=feature_name).on_conflict_do_nothing())
+    return session.query(Feature).filter(Feature.name == feature_name).one()
 
 
 def get_dataset(dataset_stable_id, session):
@@ -174,7 +190,11 @@ def generate_report_entities(
 
     populate_service_date(dataset, json_report, extracted_timezone)
 
-    for feature_name in get_nested_value(json_report, ["summary", "gtfsFeatures"], []):
+    # Sorted so concurrent runs lock new feature rows in the same order (no deadlock).
+    feature_names = sorted(
+        set(get_nested_value(json_report, ["summary", "gtfsFeatures"], []))
+    )
+    for feature_name in feature_names:
         feature = get_feature(feature_name, session)
         feature.validations.append(validation_report_entity)
         entities.append(feature)
@@ -278,17 +298,22 @@ def create_validation_report_entities(
 
         for entity in entities:
             db_session.add(entity)
-        # In this case the report entities are already in the DB or cannot be saved for other reasons
-        # In any case, this will fail in any retried event
+        report_id = entities[0].id if entities else None
         try:
             logging.info("Committing %s entities to the database.", len(entities))
             db_session.commit()
             logging.info("Entities committed successfully.")
         except Exception as error:
-            logging.warning(
-                "Could not commit %s entities to the database: %s", entities, error
+            db_session.rollback()
+            # A concurrent run already stored this report: nothing left to do.
+            if report_id and get_validation_report(report_id, db_session):
+                logging.warning(
+                    "Validation report %s was stored concurrently: %s", report_id, error
+                )
+                return str(error), 200
+            return error_response(
+                f"Could not commit validation report entities: {error}", error
             )
-            return str(error), 200
 
         update_feed_statuses_query(db_session, [feed_stable_id])
 
@@ -319,8 +344,11 @@ def create_validation_report_entities(
         logging.info(result)
         return result, 200
     except Exception as error:
-        logging.error("Error creating validation report entities: : %s", error)
-        return f"Error creating validation report entities: {error}", 500
+        # Without this, the session decorator would commit a partial report on exit.
+        db_session.rollback()
+        return error_response(
+            f"Error creating validation report entities: {error}", error
+        )
     finally:
         pass
 
