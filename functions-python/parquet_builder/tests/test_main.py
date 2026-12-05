@@ -1107,3 +1107,11 @@ class TestDownsizeAfterSuccess(BuildTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_the_run_id_is_the_one_the_operations_api_reads():
+    """The builder writes under its converter's version and the Operations API reads
+    status under the shared policy's; a core release that bumps one must bump both."""
+    from shared.helpers.parquet_policy import PARQUET_CONVERTER_VERSION
+
+    assert main.PARQUET_CONVERTER_VERSION == PARQUET_CONVERTER_VERSION

@@ -15,35 +15,23 @@
 #
 """Rewrite an extracted GTFS feed as one Parquet file per table.
 
-This mirrors what `gtfs-garage --export` produces, deliberately rather than by
-importing it. Two reasons, the second being the one that would survive the first:
+The conversion itself - a view per file, a COPY per table, line numbers and the
+manifest - is `gtfs-garage-core`'s, so these datasets are exactly what GTFS Garage's
+viewer reads. What lives here is the builder's side of it: fetching, the one table at a
+time loop that keeps peak memory at the largest table, and the sizes only an archive
+knows.
 
-  * The distribution carries a web server. `gtfs-garage` is on PyPI, but it declares
-    FastAPI, uvicorn and python-multipart as unconditional dependencies, so a function
-    that never starts a server would ship one. Its `tests/test_layering.py` keeps
-    `gtfs_garage.core` framework-free and names this repository as the consumer, so
-    this is a packaging gap rather than a design one - it would take a `server` extra
-    over there to close it.
-  * The shapes differ. `Feed.export_parquet` registers the whole feed into one DuckDB
-    database and then exports every table; `main._convert_and_publish` fetches,
-    converts, uploads and deletes one table at a time, so peak memory tracks the
-    largest single table rather than the feed, which is what fits a large one inside
-    the function's tmpfs. Importing would not supply that loop, only the SQL in it.
-
-What is actually being reproduced is small - a view per file and a COPY per table -
-and it is pinned here by tests that assert the properties the viewer depends on.
-
-Two of those properties are load-bearing and neither is obvious:
+Two properties are load-bearing for the reader and neither is obvious:
 
   * Every column is text. The reader compares with ILIKE and with `= ''`, so a typed
-    column silently breaks filtering rather than failing loudly. `ALL_VARCHAR` on the
-    way in is what guarantees it on the way out.
+    column silently breaks filtering rather than failing loudly.
   * An empty CSV field becomes NULL, not an empty string, because the reader rewrites
     `= ''` into `IS NULL OR = ''` on that basis.
 
-Bump PARQUET_CONVERTER_VERSION when the output changes in a way that makes previously
-written files wrong. It is the run id of the tracking rows, so a bump invalidates every
-dataset's artifacts instead of serving files a newer reader no longer matches.
+PARQUET_CONVERTER_VERSION follows the core's CONVERTER_VERSION, which it bumps when the
+files change in a way that makes earlier ones wrong. It is the run id of the tracking
+rows, so a bump invalidates every dataset's artifacts instead of serving files a newer
+reader no longer matches.
 """
 
 from __future__ import annotations
@@ -53,21 +41,21 @@ import json
 import logging
 import zipfile
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
-PARQUET_CONVERTER_VERSION = "2"
+from gtfs_garage_core import convert as core
+from gtfs_garage_core.convert import (  # noqa: F401 - MANIFEST* are the builder's too
+    CONVERTER_VERSION,
+    LOCATIONS_GEOJSON,
+    LOCATIONS_TABLE,
+    MANIFEST,
+    MANIFEST_VERSION,
+)
 
-# The one GTFS file that is not a CSV, and the table it becomes.
-LOCATIONS_GEOJSON = "locations.geojson"
-LOCATIONS_TABLE = "locations"
-
-# Written beside the Parquet: the dataset's description of itself. The reader takes
-# its table list from here, and its load report - how big each file was before
-# conversion and after it - which is why the sizes below are worth carrying.
-MANIFEST = "manifest.json"
-MANIFEST_VERSION = 2
+# Prefixed because the builder's own converter used plain numbers up to "2"; this one
+# must not share a run id with files it did not write.
+PARQUET_CONVERTER_VERSION = f"core-{CONVERTER_VERSION}"
 
 # phase, done, total, detail
 ProgressFn = Callable[[str, int, int, str], None]
@@ -103,17 +91,20 @@ class ConvertedTable:
     bytes: Optional[int]
     compressed_bytes: Optional[int]
     parquet_bytes: int
+    # Whether each row's line in the source file is known exactly; None for a table
+    # that was not read from lines, as locations.geojson is not.
+    lines: Optional[str] = None
 
     def as_manifest_entry(self) -> dict:
-        return {
-            "name": self.name,
-            "file": self.file,
-            "rows": self.rows,
-            "columns": self.columns,
-            "bytes": self.bytes,
-            "compressed_bytes": self.compressed_bytes,
-            "parquet_bytes": self.parquet_bytes,
-        }
+        return core.manifest_entry(
+            self.name,
+            rows=self.rows,
+            columns=self.columns,
+            bytes=self.bytes,
+            compressed_bytes=self.compressed_bytes,
+            parquet_bytes=self.parquet_bytes,
+            lines=self.lines,
+        )
 
 
 def extract_feed(
@@ -299,61 +290,11 @@ def register_table(con, table: str, source: Path, logger: logging.Logger) -> boo
     A file DuckDB cannot parse is skipped rather than fatal: most GTFS files are
     optional, and one unreadable extra must not cost the whole feed.
     """
-    if table == LOCATIONS_TABLE:
-        return _register_locations(con, source, logger)
-
-    if not _has_header(source):
+    if table != LOCATIONS_TABLE and not _has_header(source):
         logger.warning("Skipping %s: no header row", source.name)
         return False
-    try:
-        con.execute(f"""
-            CREATE VIEW {_ident(table)} AS
-            SELECT * FROM read_csv(
-                '{_quote(source)}',
-                ALL_VARCHAR = TRUE,
-                IGNORE_ERRORS = TRUE,
-                NULLSTR = ''
-            )
-            """)
-    except Exception as error:
-        logger.warning("Skipping unreadable file %s: %s", source.name, error)
-        return False
-    return True
-
-
-def _register_locations(con, source: Path, logger: logging.Logger) -> bool:
-    """Flatten locations.geojson to one row per Feature, all columns text.
-
-    `features` is read as opaque JSON rather than letting DuckDB infer its shape, so a
-    feed mixing Polygon and MultiPolygon cannot change the columns this produces.
-    """
-    try:
-        con.execute(f"""
-            CREATE VIEW {_ident(LOCATIONS_TABLE)} AS
-            SELECT
-                CAST(json_extract_string(feature, '$.id') AS VARCHAR) AS id,
-                CAST(json_extract_string(feature, '$.properties.stop_name') AS VARCHAR)
-                    AS stop_name,
-                CAST(json_extract_string(feature, '$.properties.stop_desc') AS VARCHAR)
-                    AS stop_desc,
-                CAST(json_extract_string(feature, '$.geometry.type') AS VARCHAR)
-                    AS geometry_type,
-                CAST(json_extract(feature, '$.geometry') AS VARCHAR) AS geometry
-            FROM (
-                SELECT unnest(features) AS feature
-                FROM read_json(
-                    '{_quote(source)}',
-                    columns = {{type: 'VARCHAR', features: 'JSON[]'}}
-                )
-            )
-            """)
-        # A view is lazy, so one over malformed JSON is created happily and only fails
-        # later, mid-conversion. Reading a row forces the parse while it can still be
-        # handled as "this feed has no zones" rather than as a failed build.
-        con.execute(f"SELECT * FROM {_ident(LOCATIONS_TABLE)} LIMIT 1").fetchall()
-    except Exception as error:
-        logger.warning("Ignoring unusable %s: %s", LOCATIONS_GEOJSON, error)
-        con.execute(f"DROP VIEW IF EXISTS {_ident(LOCATIONS_TABLE)}")
+    if core.register_table(con, table, source) is None:
+        logger.warning("Skipping unreadable file %s", source.name)
         return False
     return True
 
@@ -367,14 +308,18 @@ def convert_table(
 ) -> ConvertedTable:
     """Write one registered table as Parquet and describe what was written.
 
-    Drops the view afterwards so the source file can be deleted immediately - holding
-    it open would pin a file the caller is about to remove to reclaim memory.
+    `source` must still exist: its lines are checked against the rows, which can
+    rewrite the Parquet with a `_line` column. Drops the view afterwards so the source
+    can be deleted immediately - holding it open would pin a file the caller is about
+    to remove to reclaim memory.
     """
     destination.mkdir(parents=True, exist_ok=True)
     target = destination / f"{table}.parquet"
-    con.execute(
-        f"""COPY (SELECT * FROM {_ident(table)}) TO '{_quote(target)}' """
-        f"""(FORMAT PARQUET, COMPRESSION ZSTD)"""
+    core.convert_table(con, table, target)
+    lines = (
+        None
+        if table == LOCATIONS_TABLE
+        else core.number_lines(con, source, target).quality
     )
     # Counted off the file rather than the source view: Parquet carries its row count
     # in the footer, so this reads a few bytes instead of reparsing what was just
@@ -393,6 +338,7 @@ def convert_table(
         bytes=size,
         compressed_bytes=compressed_bytes,
         parquet_bytes=target.stat().st_size,
+        lines=lines,
     )
 
 
@@ -494,34 +440,16 @@ def write_manifest(
 ) -> Path:
     """Describe the dataset for a reader that will never see what it came from.
 
-    Version 2 added the sizes the load report shows. It is not a superset of version 1:
-    there, `bytes` meant the Parquet size, where here it means the source's and the
-    converted size is `parquet_bytes`. A reader has to know which it is holding, which
-    is what the version is for - do not add fields under the old number.
+    The core's manifest, plus `converter_version`: the run id the dataset was built
+    under, which the reader and the Operations API compare against.
     """
-    sized = [table for table in tables if table.bytes is not None]
-    manifest = destination / MANIFEST
-    manifest.write_text(
-        json.dumps(
-            {
-                "version": MANIFEST_VERSION,
-                "generated_at": datetime.now(timezone.utc).isoformat(
-                    timespec="seconds"
-                ),
-                # Our own converter, not gtfs-garage's version: this writes the same
-                # artifact but is not that package, and claiming its version would be
-                # a lie a reader might act on.
-                "converter_version": PARQUET_CONVERTER_VERSION,
-                "source": {"kind": source.kind, "bytes": source.bytes},
-                "totals": {
-                    "uncompressed_bytes": sum(table.bytes for table in sized),
-                    "stored_bytes": sum(table.parquet_bytes for table in tables),
-                },
-                "tables": [table.as_manifest_entry() for table in tables],
-            },
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
+    manifest = core.write_manifest(
+        destination,
+        [table.as_manifest_entry() for table in tables],
+        source_kind=source.kind,
+        source_bytes=source.bytes,
     )
+    described = json.loads(manifest.read_text(encoding="utf-8"))
+    described["converter_version"] = PARQUET_CONVERTER_VERSION
+    manifest.write_text(json.dumps(described, indent=2) + "\n", encoding="utf-8")
     return manifest
