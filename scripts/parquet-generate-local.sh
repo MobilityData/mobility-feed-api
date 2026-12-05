@@ -51,6 +51,10 @@ fi
 # Only gtfs-garage-core is imported by this path - none of the cloud dependencies are
 # touched.
 if [ ! -x "$VENV/bin/python" ]; then
+  if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+    echo "ERROR: gtfs-garage-core needs Python 3.11 or later; python3 is $(python3 --version)" >&2
+    exit 1
+  fi
   echo "INFO: creating virtualenv for parquet_builder"
   python3 -m venv "$VENV"
 fi

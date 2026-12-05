@@ -373,7 +373,7 @@ only place the table list, counts and sizes live.
 | `tables[].name` | Table name: the GTFS file stem (`stops.txt` to `stops`), plus `locations` for `locations.geojson` |
 | `tables[].file` | `{name}.parquet` |
 | `tables[].rows` | Row count, read from the Parquet footer |
-| `tables[].columns` | Column count |
+| `tables[].columns` | Column count, not counting `_line` |
 | `tables[].bytes` | **Source** file size, nullable |
 | `tables[].compressed_bytes` | Size inside the zip. `null` for a folder source |
 | `tables[].parquet_bytes` | Size of the written Parquet file |
@@ -388,7 +388,7 @@ whose records do not all sit on one line has an extra `_line` column (BIGINT) wi
 row's source line; it is not a GTFS field, so a reader leaves it out of the columns it
 shows. Without it, a row's line is its position plus two.
 
-Two properties of the Parquet the reader depends on: **every column is text**, and an
+Two properties of the Parquet the reader depends on: **every GTFS column is text**, and an
 **empty CSV field becomes NULL** rather than an empty string. A reader that filters with
 `ILIKE` or `= ''` relies on both.
 

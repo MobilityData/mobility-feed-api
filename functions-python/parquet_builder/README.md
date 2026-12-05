@@ -114,7 +114,7 @@ sizes only the archive knows.
 Two properties are load-bearing for the reader and break *silently* rather than loudly
 if they change, so they are asserted in `tests/test_converter.py`:
 
-- **Every column is text.** The reader filters with `ILIKE` and `= ''`; a typed column
+- **Every GTFS column is text** (`_line`, below, is a number and not a GTFS column). The reader filters with `ILIKE` and `= ''`; a typed column
   still renders but stops matching. `ALL_VARCHAR` on the way in is what guarantees it
   on the way out.
 - **An empty CSV field becomes NULL**, not an empty string, because the reader rewrites

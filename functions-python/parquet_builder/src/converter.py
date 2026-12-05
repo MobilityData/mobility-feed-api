@@ -23,8 +23,9 @@ knows.
 
 Two properties are load-bearing for the reader and neither is obvious:
 
-  * Every column is text. The reader compares with ILIKE and with `= ''`, so a typed
-    column silently breaks filtering rather than failing loudly.
+  * Every GTFS column is text (`_line` is a number, and not a GTFS column). The reader
+    compares with ILIKE and with `= ''`, so a typed column silently breaks filtering
+    rather than failing loudly.
   * An empty CSV field becomes NULL, not an empty string, because the reader rewrites
     `= ''` into `IS NULL OR = ''` on that basis.
 
