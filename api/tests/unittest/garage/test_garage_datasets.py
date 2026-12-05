@@ -308,6 +308,56 @@ class TestSchema:
             assert session.get(UserTask, task_id) is None
 
 
+@pytest.fixture
+def request_conversion():
+    with patch("garage.impl.garage_api_impl.conversion_requests.request_conversion") as request:
+        yield request
+
+
+class TestGetRequestsConversion:
+    def test_a_dataset_waiting_for_its_upload_asks_for_its_conversion(self, db, make_user, request_conversion):
+        user_id = make_user()
+        dataset_id, _ = _add_dataset(db, user_id)
+
+        client.get(f"/v1/garage/datasets/{dataset_id}", headers=_headers(user_id))
+
+        request_conversion.assert_called_once_with(user_id, dataset_id)
+
+    def test_a_stalled_dataset_asks_again(self, db, make_user, track, request_conversion):
+        user_id = make_user()
+        dataset_id, task_id = _add_dataset(db, user_id)
+        track(task_id, "in_progress", triggered_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=1))
+
+        response = client.get(f"/v1/garage/datasets/{dataset_id}", headers=_headers(user_id))
+
+        assert response.json()["status"] == "running"
+        request_conversion.assert_called_once_with(user_id, dataset_id)
+
+    def test_a_final_failure_does_not_ask_again(self, db, make_user, track, request_conversion):
+        user_id = make_user()
+        dataset_id, task_id = _add_dataset(db, user_id)
+        track(
+            task_id,
+            "failed",
+            metadata={"final": True},
+            triggered_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=1),
+        )
+
+        client.get(f"/v1/garage/datasets/{dataset_id}", headers=_headers(user_id))
+
+        request_conversion.assert_not_called()
+
+    def test_a_started_dataset_does_not(self, db, make_user, track, request_conversion):
+        user_id = make_user()
+        dataset_id, task_id = _add_dataset(db, user_id)
+        # The database's clock is UTC.
+        track(task_id, "triggered", triggered_at=datetime.now(timezone.utc).replace(tzinfo=None))
+
+        client.get(f"/v1/garage/datasets/{dataset_id}", headers=_headers(user_id))
+
+        request_conversion.assert_not_called()
+
+
 class TestGet:
     def test_returns_own_dataset_without_files_until_ready(self, db, make_user):
         user_id = make_user()

@@ -1,0 +1,401 @@
+#
+#   MobilityData 2026
+#
+#  Licensed under the Apache License, Version 2.0 (the "License");
+#  you may not use this file except in compliance with the License.
+#   You may obtain a copy of the License at
+#
+#        http://www.apache.org/licenses/LICENSE-2.0
+#
+#  Unless required by applicable law or agreed to in writing, software
+#  distributed under the License is distributed on an "AS IS" BASIS,
+#  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#  See the License for the specific language governing permissions and
+#  limitations under the License.
+#
+"""Start the Parquet conversion of a dataset, once, whoever asks first.
+
+Subscribed to the parquet build requests topic, which carries two kinds of message:
+
+  * The user datasets bucket's OBJECT_FINALIZE notifications. Only
+    `<user_key>/uploads/<dataset_id>/source.zip` is acted on, and only when the key is
+    the dataset owner's, so an object name alone cannot start another user's build.
+  * `{"user_dataset_id": ...}`, published by the Garage API when it reports a dataset as
+    waiting for its upload but the file is already there: the notification was lost,
+    delayed, or is still being handled.
+
+A message is parsed into a request, and each kind of request has its own starter. The
+builder converts catalog datasets too, so a request for one (by its stable id, say)
+would be one more parser and starter here.
+
+Starting a build records the task as `triggered` with `TaskExecutionTracker.try_trigger`
+before it is queued, in one transaction: of two requests at once, the second waits for
+the first and then does nothing.
+
+A build whose row has not changed for `STALLED_AFTER_SECONDS` has stalled: its worker
+died without recording anything, or its queued task was lost. A request for it restarts
+it, one size up if it died while running, and records the stall as a failed attempt.
+Once the build's attempts are spent, the next request fails it for good instead, so the
+user sees `failed` rather than a conversion that never ends.
+
+A message that can never be acted on is logged and acknowledged; any other error is
+raised so Pub/Sub redelivers it.
+"""
+
+import base64
+import json
+import logging
+import re
+import zipfile
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Optional
+
+import functions_framework
+from cloudevents.http import CloudEvent
+from google.api_core.exceptions import NotFound
+from sqlalchemy import and_, func, or_, update
+from sqlalchemy.orm import Session
+
+from shared.common import user_data_storage
+from shared.common.user_data_paths import (
+    UPLOAD_FILE_NAME,
+    UPLOADS_PREFIX,
+    user_storage_key,
+)
+from shared.common.user_data_retention import expiry_cutoff
+from shared.common.user_task_state import (
+    FINAL_FAILURE_KEY,
+    STALLED_AFTER_SECONDS,
+    last_activity_before,
+)
+from shared.database.database import with_db_session
+from shared.database.users_database import UsersDatabase
+from shared.database_gen.sqlacodegen_models import TaskExecutionLog
+from shared.helpers.logger import init_logger
+from shared.helpers.parquet_policy import (
+    MAX_ATTEMPTS,
+    PARQUET_CONVERTER_VERSION,
+    SIZE_TIERS,
+)
+from shared.helpers.sizing import Basis, Size, choose_size
+from shared.helpers.task_execution.task_execution_tracker import (
+    STATUS_FAILED,
+    STATUS_IN_PROGRESS,
+    STATUS_TRIGGERED,
+    TaskExecutionTracker,
+)
+from shared.helpers.task_execution.task_names import TaskName
+from shared.helpers.utils import create_http_parquet_builder_user_task
+from shared.users_database_gen.sqlacodegen_models import (
+    UserDataset,
+    UserTask,
+    t_user_task_dataset,
+)
+
+init_logger()
+
+USER_TASK_NAME = TaskName.GARAGE_CONVERSION.value
+OBJECT_FINALIZE = "OBJECT_FINALIZE"
+UPLOAD_OBJECT = re.compile(
+    rf"^(?P<user_key>[0-9a-f]{{32}})/{UPLOADS_PREFIX}/(?P<dataset_id>[^/]+)/"
+    rf"{re.escape(UPLOAD_FILE_NAME)}$"
+)
+# Enough to hold a zip's central directory in one request.
+CENTRAL_DIRECTORY_CHUNK = 1024 * 1024
+STALLED = "stalled"
+
+
+@dataclass(frozen=True)
+class UserDatasetRequest:
+    """Convert a user's uploaded dataset. `user_key` is set when the request names the file."""
+
+    dataset_id: str
+    user_key: Optional[str] = None
+
+
+def parse_request(
+    message: dict, attributes: dict, uploads_bucket: Optional[str]
+) -> Optional[UserDatasetRequest]:
+    """The request a message makes, or None when it asks for nothing this function does."""
+    dataset_id = message.get("user_dataset_id")
+    if dataset_id is not None:
+        return UserDatasetRequest(dataset_id) if isinstance(dataset_id, str) else None
+
+    if attributes.get("eventType") != OBJECT_FINALIZE:
+        return None
+    if not uploads_bucket or message.get("bucket") != uploads_bucket:
+        return None
+    match = UPLOAD_OBJECT.match(str(message.get("name", "")))
+    if match is None:
+        return None
+    return UserDatasetRequest(match["dataset_id"], user_key=match["user_key"])
+
+
+@functions_framework.cloud_event
+def parquet_build_trigger(cloud_event: CloudEvent) -> str:
+    message, attributes = _decode(cloud_event.data)
+    request = parse_request(
+        message, attributes, user_data_storage.datasets_bucket_name()
+    )
+    if request is None:
+        logging.info("Ignoring a message that requests no build: %s", attributes)
+        return "ignored"
+    return start_user_dataset_conversion(request)
+
+
+def _decode(data: dict) -> tuple[dict, dict]:
+    """The message's JSON payload and attributes, or empty ones when it has neither."""
+    pubsub_message = (data or {}).get("message") or {}
+    attributes = pubsub_message.get("attributes") or {}
+    try:
+        payload = json.loads(base64.b64decode(pubsub_message.get("data") or b""))
+    except ValueError:
+        payload = None
+    return (payload if isinstance(payload, dict) else {}), attributes
+
+
+@with_db_session
+def start_user_dataset_conversion(
+    request: UserDatasetRequest, db_session: Session = None
+) -> str:
+    """Queue the conversion of a user's dataset, unless it was already started.
+
+    Returns what happened, for the log and the tests.
+    """
+    target = _garage_task(request)
+    if target is None:
+        return "ignored"
+    user_id, task_id = target
+
+    tracker = TaskExecutionTracker(
+        task_name=USER_TASK_NAME,
+        run_id=PARQUET_CONVERTER_VERSION,
+        db_session=db_session,
+    )
+    # Committed on its own: every trigger and build upserts this one row, so its lock
+    # must not be held across the storage and queue calls below.
+    tracker.start_run(params={"converter_version": PARQUET_CONVERTER_VERSION})
+    db_session.commit()
+
+    row = tracker.get_entity(task_id)
+    if row is None and _tracked_under_another_version(db_session, task_id):
+        return "already started"
+    row_id = row.id if row is not None else None
+    stalled = row is not None and _is_stalled(db_session, row_id)
+    stalled_status = row.status if row is not None else None
+    stalled_since = _aware(row.triggered_at) if row is not None else None
+    # Nothing is held while the upload is read.
+    db_session.rollback()
+    if row is not None and not stalled:
+        logging.info("User task %s was already started", task_id)
+        return "already started"
+
+    measure = _largest_member_bytes(
+        user_data_storage.upload_blob(user_id, request.dataset_id)
+    )
+    if measure is None:
+        logging.info("Dataset %s has not been uploaded yet", request.dataset_id)
+        return "not uploaded"
+    size = choose_size(measure, SIZE_TIERS)
+
+    if row is None:
+        if not tracker.try_trigger(task_id, metadata={"size": size.value}):
+            logging.info("User task %s was started by a concurrent request", task_id)
+            return "already started"
+        outcome = "started"
+    else:
+        outcome = _restart_stalled(
+            tracker, db_session, row_id, task_id, size, stalled_status, stalled_since
+        )
+        if outcome != "restarted":
+            return outcome
+        if stalled_status == STATUS_IN_PROGRESS:
+            # Killed while running, most likely for want of memory or disk.
+            size = _one_size_up(size)
+
+    # Queued before the commit: if queuing fails the claim is rolled back, so the
+    # redelivered message, or the next request, can start it.
+    create_http_parquet_builder_user_task(
+        task_id, size=size, variant_basis=Basis.AUTO.value
+    )
+    db_session.commit()
+    logging.info(
+        "Queued user task %s for dataset %s on the %s worker (%s)",
+        task_id,
+        request.dataset_id,
+        size.value,
+        outcome,
+    )
+    return outcome
+
+
+def _stalled_rows(row_id):
+    """The tracking row, if it has stalled: unfinished, and unchanged for too long."""
+    final = TaskExecutionLog.metadata_[FINAL_FAILURE_KEY].as_boolean()
+    return and_(
+        TaskExecutionLog.id == row_id,
+        or_(
+            TaskExecutionLog.status.in_([STATUS_TRIGGERED, STATUS_IN_PROGRESS]),
+            and_(
+                TaskExecutionLog.status == STATUS_FAILED,
+                func.coalesce(final, False).is_(False),
+            ),
+        ),
+        last_activity_before(STALLED_AFTER_SECONDS),
+    )
+
+
+def _is_stalled(db_session: Session, row_id) -> bool:
+    return (
+        db_session.query(TaskExecutionLog.id).filter(_stalled_rows(row_id)).first()
+        is not None
+    )
+
+
+def _restart_stalled(
+    tracker,
+    db_session: Session,
+    row_id,
+    task_id: str,
+    size: Size,
+    stalled_status: str,
+    stalled_since: Optional[datetime],
+) -> str:
+    """Record the stall as a failed attempt, then restart the build or fail it for good.
+
+    Both are a single conditional update of a row that is still stalled, so of two
+    requests at once only one acts. Returns "restarted", "failed" or "already started".
+    """
+    attempts = tracker.attempts_since_success(task_id)
+    give_up = attempts + 1 >= MAX_ATTEMPTS
+    row = TaskExecutionLog
+    values = (
+        {
+            row.status: STATUS_FAILED,
+            row.error_message: "The conversion stalled too many times",
+            row.completed_at: func.now(),
+            row.metadata_: {FINAL_FAILURE_KEY: True},
+        }
+        if give_up
+        else {
+            row.status: STATUS_TRIGGERED,
+            row.error_message: None,
+            row.triggered_at: func.now(),
+            row.completed_at: None,
+            row.metadata_: {"size": size.value, "restarted_from": stalled_status},
+        }
+    )
+    changed = db_session.execute(
+        update(TaskExecutionLog)
+        .where(_stalled_rows(row_id))
+        .values(values)
+        .returning(TaskExecutionLog.id)
+        .execution_options(synchronize_session=False)
+    ).first()
+    if changed is None:
+        db_session.rollback()
+        return "already started"
+    tracker.record_attempt(
+        task_id,
+        status=STATUS_FAILED,
+        started_at=stalled_since or datetime.now(timezone.utc),
+        failure_kind=STALLED,
+        error=RuntimeError(f"Stalled while {stalled_status}"),
+    )
+    if give_up:
+        db_session.commit()
+        logging.warning("User task %s stalled too many times; failed for good", task_id)
+        return "failed"
+    logging.warning(
+        "User task %s stalled while %s; restarting", task_id, stalled_status
+    )
+    return "restarted"
+
+
+def _aware(value: Optional[datetime]) -> Optional[datetime]:
+    """The tracker's timestamps are stored without a zone, in the database's UTC."""
+    if value is None or value.tzinfo is not None:
+        return value
+    return value.replace(tzinfo=timezone.utc)
+
+
+def _one_size_up(size: Size) -> Size:
+    ladder = [tier.size for tier in SIZE_TIERS]
+    return ladder[min(ladder.index(size) + 1, len(ladder) - 1)]
+
+
+def _garage_task(request: UserDatasetRequest) -> Optional[tuple[str, str]]:
+    """(owner's user id, newest garage task id) of a live dataset the request may start."""
+    with UsersDatabase().start_db_session() as session:
+        dataset = session.get(UserDataset, request.dataset_id)
+        if dataset is None:
+            logging.info("Dataset %s does not exist", request.dataset_id)
+            return None
+        if (
+            request.user_key is not None
+            and user_storage_key(dataset.user_id) != request.user_key
+        ):
+            logging.warning(
+                "Ignoring an upload of dataset %s under another user's folder",
+                request.dataset_id,
+            )
+            return None
+        if dataset.created_at <= expiry_cutoff():
+            logging.info("Dataset %s has expired", request.dataset_id)
+            return None
+        task_id = (
+            session.query(UserTask.id)
+            .join(t_user_task_dataset, t_user_task_dataset.c.task_id == UserTask.id)
+            .filter(
+                t_user_task_dataset.c.dataset_id == dataset.id,
+                UserTask.kind == USER_TASK_NAME,
+            )
+            .order_by(UserTask.created_at.desc(), UserTask.id.desc())
+            .limit(1)
+            .scalar()
+        )
+        if task_id is None:
+            logging.warning("Dataset %s has no garage task", request.dataset_id)
+            return None
+        return dataset.user_id, task_id
+
+
+def _tracked_under_another_version(db_session: Session, task_id: str) -> bool:
+    """Whether the task has a tracking row under another converter version.
+
+    A new converter version must not start finished conversions again: the API reads
+    the newest row whatever its version, and rebuilding is not asked for here.
+    """
+    return (
+        db_session.query(TaskExecutionLog.id)
+        .filter(
+            TaskExecutionLog.task_name == USER_TASK_NAME,
+            TaskExecutionLog.entity_id == task_id,
+            TaskExecutionLog.run_id != PARQUET_CONVERTER_VERSION,
+        )
+        .first()
+        is not None
+    )
+
+
+def _largest_member_bytes(blob) -> Optional[int]:
+    """The largest uncompressed file in the uploaded zip, which sizes the worker.
+
+    Read from the zip's central directory, at its end, without downloading the file.
+    None when nothing is uploaded. A file whose directory cannot be read is sized by its
+    own length: the build will fail on any worker, so it should fail on a small one, and
+    fail for good there rather than have this message redelivered forever.
+    """
+    try:
+        blob.reload()
+    except NotFound:
+        return None
+    try:
+        with blob.open("rb", chunk_size=CENTRAL_DIRECTORY_CHUNK) as handle:
+            with zipfile.ZipFile(handle) as archive:
+                sizes = [m.file_size for m in archive.infolist() if not m.is_dir()]
+    except Exception as error:
+        logging.warning("Could not read the zip's directory: %r", error)
+        return int(blob.size or 0)
+    return max(sizes, default=int(blob.size or 0))

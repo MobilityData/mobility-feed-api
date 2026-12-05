@@ -7,7 +7,8 @@ it.
 
 The Operations API decides *whether* a build is needed and reports progress; this
 function does the work. See [Operations API endpoints](#operations-api-endpoints)
-below.
+below. It also converts the datasets users upload to the Garage; see
+[Garage conversions](#garage-conversions).
 
 ## Usage
 
@@ -103,6 +104,41 @@ way a retry would fix - a corrupt archive is still corrupt on the second deliver
 { "status": "skipped", "reason": "already in progress", "dataset": "mdb-1210-202402121801" }
 { "status": "error",   "error": "Failed to build Parquet for dataset ..." }
 ```
+
+## Garage conversions
+
+A dataset a user uploads to the Garage is converted by the same code, through a second
+request:
+
+```
+{
+  "user_task_id": str,         - id of the user's `garage` task (users database)
+  "variant_basis": str         - why this worker size was chosen, for the attempt record
+}
+```
+
+The request is queued by `parquet_build_trigger`, never by hand: it starts each task
+once, when the upload finishes or when the Garage API finds an upload whose conversion
+has not started. See that function's README.
+
+What differs from a catalog build:
+
+- **Source:** the zip at `<user_key>/uploads/<dataset_id>/source.zip` in the private
+  user datasets bucket, read in place like a catalog archive.
+- **Output:** `<user_key>/tasks/<task_id>/` in the user task outputs bucket, which
+  anyone can read by exact object name but nobody can list. Objects are not made
+  public and get no `customTime`: the Garage's retention purge deletes them.
+- **Files:** written to `user_task_file` in the users database before the task is
+  marked completed, so the API returns their URLs without listing the bucket.
+- **Tracking:** `task_name = garage`, `entity_id = user_task.id`, the same run id as
+  catalog builds. The Garage API reads the dataset's status and progress from it.
+- **Failures:** a build that runs out of memory or disk is re-queued one size up, as a
+  catalog build is, but without recording a feed override. Any other failure, the
+  largest worker failing, or a deleted task, is final: `metadata.final` is set and the
+  user sees `failed`. Files written for a task deleted while it ran are removed.
+
+Both buckets are reached as the user data service account (`USER_DATA_SERVICE_ACCOUNT`),
+which this function's service account may impersonate.
 
 ## What the conversion guarantees
 
@@ -476,6 +512,8 @@ qa or prod yet, so the largest feeds in the catalogue may not have been converte
   because DuckDB otherwise sizes itself from the host's RAM rather than the cgroup, and
   so would spill far too late to help.
 - `MEMORY_MARGIN_MB`: margin subtracted before `RLIMIT_AS` is set (default `200`).
+- `USERS_DATABASE_URL` (secret), `USER_DATASETS_BUCKET_NAME`,
+  `USER_TASK_OUTPUTS_BUCKET_NAME`, `USER_DATA_SERVICE_ACCOUNT`: Garage conversions only.
 
 # Local testing
 

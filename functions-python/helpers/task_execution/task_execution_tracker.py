@@ -265,9 +265,22 @@ class TaskExecutionTracker:
         self._update_entity_status(entity_id, STATUS_COMPLETED, metadata=metadata)
 
     def mark_failed(
-        self, entity_id: Optional[str], error_message: Optional[str] = None
+        self,
+        entity_id: Optional[str],
+        error_message: Optional[str] = None,
+        metadata: Optional[dict[str, Any]] = None,
     ) -> None:
-        """Mark an entity execution as failed, optionally storing an error message."""
+        """Mark an entity execution as failed, optionally storing an error message.
+
+        `metadata`, when given, replaces the stored metadata, as `mark_completed` does.
+        """
+        values: dict[Any, Any] = {
+            "status": STATUS_FAILED,
+            "error_message": error_message,
+            "completed_at": datetime.now(timezone.utc),
+        }
+        if metadata is not None:
+            values[TaskExecutionLog.metadata_] = metadata
         query = self.db_session.query(TaskExecutionLog).filter(
             TaskExecutionLog.task_name == self.task_name,
             TaskExecutionLog.run_id == self.run_id,
@@ -276,19 +289,46 @@ class TaskExecutionTracker:
             query = query.filter(TaskExecutionLog.entity_id.is_(None))
         else:
             query = query.filter(TaskExecutionLog.entity_id == entity_id)
-        query.update(
-            {
-                "status": STATUS_FAILED,
-                "error_message": error_message,
-                "completed_at": datetime.now(timezone.utc),
-            },
-            synchronize_session=False,
-        )
+        query.update(values, synchronize_session=False)
         self.db_session.flush()
 
     # ------------------------------------------------------------------
     # Exclusive claims
     # ------------------------------------------------------------------
+
+    def try_trigger(
+        self,
+        entity_id: Optional[str],
+        execution_ref: Optional[str] = None,
+        metadata: Optional[dict[str, Any]] = None,
+    ) -> bool:
+        """Record the entity as `triggered` only if it is untracked. True iff this caller did.
+
+        For work that must be started once, whoever asks first: unlike `mark_triggered`,
+        an existing row of any status is left alone. A concurrent caller's insert waits
+        on this one's uncommitted row, so a caller that enqueues before committing and
+        rolls back on failure leaves the entity free for the next request.
+        """
+        task_run_id = self._resolve_task_run_id()
+        stmt = (
+            insert(TaskExecutionLog)
+            .values(
+                task_run_id=task_run_id,
+                task_name=self.task_name,
+                entity_id=entity_id,
+                run_id=self.run_id,
+                status=STATUS_TRIGGERED,
+                execution_ref=execution_ref,
+                metadata_=metadata,
+            )
+            .on_conflict_do_nothing(
+                constraint="task_execution_log_task_name_entity_id_run_id_key"
+            )
+            .returning(TaskExecutionLog.id)
+        )
+        triggered = self.db_session.execute(stmt).scalar_one_or_none() is not None
+        self.db_session.flush()
+        return triggered
 
     def try_acquire(
         self,

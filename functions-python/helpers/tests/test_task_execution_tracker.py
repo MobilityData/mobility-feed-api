@@ -417,8 +417,8 @@ def _engine_or_skip():
         raise unittest.SkipTest(f"test database unavailable: {error}")
 
 
-class TestTryAcquire(unittest.TestCase):
-    """One worker at a time, and a claim that cannot be lost forever."""
+class _ClaimTestCase(unittest.TestCase):
+    """A fresh entity and run against the test database, cleaned up after each test."""
 
     @classmethod
     def setUpClass(cls):
@@ -459,6 +459,10 @@ class TestTryAcquire(unittest.TestCase):
             TaskExecutionLog.entity_id == self.entity,
         ).update(values, synchronize_session=False)
         self.session.commit()
+
+
+class TestTryAcquire(_ClaimTestCase):
+    """One worker at a time, and a claim that cannot be lost forever."""
 
     def test_claims_an_untracked_entity(self):
         self.assertTrue(self.tracker.try_acquire(self.entity))
@@ -574,3 +578,73 @@ class TestTryAcquire(unittest.TestCase):
             results.count(True), 1, f"exactly one worker may win, got {results}"
         )
         self.assertEqual(results.count(False), 1, f"got {results}")
+
+
+class TestTryTrigger(_ClaimTestCase):
+    """Started once, whoever asks first, and free again if the asker gives up."""
+
+    def test_triggers_an_untracked_entity(self):
+        self.assertTrue(self.tracker.try_trigger(self.entity, metadata={"size": "s"}))
+        self.session.commit()
+        row = self._row()
+        self.assertEqual(row.status, STATUS_TRIGGERED)
+        self.assertEqual(row.metadata_, {"size": "s"})
+
+    def test_leaves_any_existing_row_alone(self):
+        for status in (STATUS_TRIGGERED, STATUS_IN_PROGRESS, STATUS_FAILED):
+            with self.subTest(status=status):
+                self.tracker.try_acquire(self.entity)
+                self.session.commit()
+                self._set_status(status)
+
+                self.assertFalse(self.tracker.try_trigger(self.entity))
+                self.session.commit()
+                self.assertEqual(self._row().status, status)
+
+    def test_a_rolled_back_trigger_leaves_the_entity_free(self):
+        """The trigger queues the build before it commits, and rolls back on failure."""
+        self.assertTrue(self.tracker.try_trigger(self.entity))
+        self.session.rollback()
+
+        self.assertTrue(self.tracker.try_trigger(self.entity))
+
+    def test_the_build_claims_a_triggered_entity(self):
+        self.tracker.try_trigger(self.entity)
+        self.session.commit()
+
+        self.assertTrue(self.tracker.try_acquire(self.entity))
+
+    def test_exactly_one_of_two_racing_requests_triggers(self):
+        results = []
+        barrier = threading.Barrier(2)
+
+        def trigger():
+            session = self.Session()
+            try:
+                barrier.wait(timeout=10)
+                won = self._tracker(session).try_trigger(self.entity)
+                session.commit()
+                results.append(won)
+            except Exception as error:  # pragma: no cover - surfaced via the assert
+                results.append(error)
+            finally:
+                session.close()
+
+        threads = [threading.Thread(target=trigger) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+
+        self.assertEqual(sorted(results), [False, True], f"got {results}")
+
+    def test_mark_failed_can_record_metadata(self):
+        self.tracker.try_acquire(self.entity)
+        self.tracker.mark_failed(
+            self.entity, error_message="boom", metadata={"final": True}
+        )
+        self.session.commit()
+
+        row = self._row()
+        self.assertEqual(row.status, STATUS_FAILED)
+        self.assertEqual(row.metadata_, {"final": True})

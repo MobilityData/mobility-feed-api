@@ -118,6 +118,9 @@ locals {
     }
   }
   function_parquet_builder_zip = "${path.module}/../../functions-python/parquet_builder/.dist/parquet_builder.zip"
+
+  function_parquet_build_trigger_config = jsondecode(file("${path.module}/../../functions-python/parquet_build_trigger/function_config.json"))
+  function_parquet_build_trigger_zip    = "${path.module}/../../functions-python/parquet_build_trigger/.dist/parquet_build_trigger.zip"
 }
 
 locals {
@@ -132,7 +135,8 @@ locals {
     local.function_pmtiles_builder_config.secret_environment_variables,
     local.function_gtfs_datasets_comparer_config.secret_environment_variables,
     local.function_gtfs_file_data_extractor_config.secret_environment_variables,
-    local.function_parquet_builder_config.secret_environment_variables
+    local.function_parquet_builder_config.secret_environment_variables,
+    local.function_parquet_build_trigger_config.secret_environment_variables
   )
 
   # Remove duplicates by key, keeping the first occurrence
@@ -304,6 +308,13 @@ resource "google_storage_bucket_object" "parquet_builder_zip" {
   bucket = google_storage_bucket.functions_bucket.name
   name   = "parquet-builder-${substr(filebase64sha256(local.function_parquet_builder_zip), 0, 10)}.zip"
   source = local.function_parquet_builder_zip
+}
+
+# 18.1 Parquet Build Trigger
+resource "google_storage_bucket_object" "parquet_build_trigger_zip" {
+  bucket = google_storage_bucket.functions_bucket.name
+  name   = "parquet-build-trigger-${substr(filebase64sha256(local.function_parquet_build_trigger_zip), 0, 10)}.zip"
+  source = local.function_parquet_build_trigger_zip
 }
 
 # 16. GTFS Change Tracker
@@ -1700,6 +1711,11 @@ resource "google_cloudfunctions2_function" "parquet_builder" {
       PARQUET_BUILDER_QUEUE_S = google_cloud_tasks_queue.parquet_builder_task_queue["s"].name
       PARQUET_BUILDER_QUEUE_M = google_cloud_tasks_queue.parquet_builder_task_queue["m"].name
       PARQUET_BUILDER_QUEUE_L = google_cloud_tasks_queue.parquet_builder_task_queue["l"].name
+      # Garage conversions read the user's upload and write to the task outputs bucket, as
+      # the user data service account.
+      USER_DATASETS_BUCKET_NAME     = var.user_datasets_bucket_name
+      USER_TASK_OUTPUTS_BUCKET_NAME = var.user_task_outputs_bucket_name
+      USER_DATA_SERVICE_ACCOUNT     = var.user_data_service_account_email
     }
     available_memory                 = each.value.memory
     timeout_seconds                  = local.function_parquet_builder_config.timeout
@@ -1724,6 +1740,82 @@ resource "google_cloudfunctions2_function" "parquet_builder" {
   }
 }
 
+
+# 18.1 functions/parquet_build_trigger cloud function: starts a Garage conversion once per dataset,
+# on the datasets bucket's upload notifications and on the API's requests.
+resource "google_cloudfunctions2_function" "parquet_build_trigger" {
+  name        = "${local.function_parquet_build_trigger_config.name}-${var.environment}"
+  project     = var.project_id
+  description = local.function_parquet_build_trigger_config.description
+  location    = var.gcp_region
+  # The builders first: a build queued before they accept user tasks would be refused.
+  depends_on = [
+    google_project_iam_member.event-receiving,
+    google_secret_manager_secret_iam_member.secret_iam_member,
+    google_service_account_iam_member.functions_act_as_user_data,
+    google_cloudfunctions2_function.parquet_builder,
+    terraform_data.parquet_builder_volume_mount,
+  ]
+  event_trigger {
+    trigger_region        = var.gcp_region
+    service_account_email = google_service_account.functions_service_account.email
+    event_type            = "google.cloud.pubsub.topic.v1.messagePublished"
+    pubsub_topic          = var.parquet_build_requests_topic_id
+    retry_policy          = "RETRY_POLICY_RETRY"
+  }
+  build_config {
+    runtime     = var.python_runtime
+    entry_point = local.function_parquet_build_trigger_config.entry_point
+    source {
+      storage_source {
+        bucket = google_storage_bucket.functions_bucket.name
+        object = google_storage_bucket_object.parquet_build_trigger_zip.name
+      }
+    }
+  }
+  service_config {
+    environment_variables = {
+      ENVIRONMENT               = var.environment
+      PROJECT_ID                = var.project_id
+      GCP_REGION                = var.gcp_region
+      SERVICE_ACCOUNT_EMAIL     = google_service_account.functions_service_account.email
+      USER_DATASETS_BUCKET_NAME = var.user_datasets_bucket_name
+      USER_DATA_SERVICE_ACCOUNT = var.user_data_service_account_email
+      USER_DATA_RETENTION_DAYS  = tostring(var.user_data_retention_days)
+      PARQUET_BUILDER_QUEUE_S   = google_cloud_tasks_queue.parquet_builder_task_queue["s"].name
+      PARQUET_BUILDER_QUEUE_M   = google_cloud_tasks_queue.parquet_builder_task_queue["m"].name
+      PARQUET_BUILDER_QUEUE_L   = google_cloud_tasks_queue.parquet_builder_task_queue["l"].name
+    }
+    available_memory                 = local.function_parquet_build_trigger_config.memory
+    timeout_seconds                  = local.function_parquet_build_trigger_config.timeout
+    available_cpu                    = local.function_parquet_build_trigger_config.available_cpu
+    max_instance_request_concurrency = local.function_parquet_build_trigger_config.max_instance_request_concurrency
+    max_instance_count               = local.function_parquet_build_trigger_config.max_instance_count
+    min_instance_count               = local.function_parquet_build_trigger_config.min_instance_count
+    service_account_email            = google_service_account.functions_service_account.email
+    ingress_settings                 = local.function_parquet_build_trigger_config.ingress_settings
+    vpc_connector                    = data.google_vpc_access_connector.vpc_connector.id
+    vpc_connector_egress_settings    = "PRIVATE_RANGES_ONLY"
+
+    dynamic "secret_environment_variables" {
+      for_each = local.function_parquet_build_trigger_config.secret_environment_variables
+      content {
+        key        = secret_environment_variables.value["key"]
+        project_id = var.project_id
+        secret     = "${upper(var.environment)}_${secret_environment_variables.value["key"]}"
+        version    = "latest"
+      }
+    }
+  }
+}
+
+# Lets the functions read and write users' files as the user data service account, which holds the
+# object permissions on the user data buckets.
+resource "google_service_account_iam_member" "functions_act_as_user_data" {
+  service_account_id = var.user_data_service_account_name
+  role               = "roles/iam.serviceAccountTokenCreator"
+  member             = "serviceAccount:${google_service_account.functions_service_account.email}"
+}
 
 # google_cloudfunctions2_function does not expose volume mounts in its schema, so the
 # in-memory volume is attached to the underlying Cloud Run service after deploy.

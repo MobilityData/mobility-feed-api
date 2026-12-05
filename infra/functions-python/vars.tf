@@ -185,3 +185,33 @@ variable "gtfs_datasets_comparer_in_memory_size" {
   description = "Size limit for the gtfs_datasets_comparer in-memory tmpfs volume"
   default     = "3Gi"
 }
+
+variable "user_datasets_bucket_name" {
+  type        = string
+  description = "Private bucket holding the datasets users upload"
+}
+
+variable "user_task_outputs_bucket_name" {
+  type        = string
+  description = "Public bucket holding the output of users' tasks"
+}
+
+variable "user_data_service_account_email" {
+  type        = string
+  description = "Service account that can write to the user data buckets"
+}
+
+variable "user_data_service_account_name" {
+  type        = string
+  description = "Resource name of the user data service account, for IAM bindings"
+}
+
+variable "user_data_retention_days" {
+  type        = number
+  description = "Days a user's datasets, tasks and their files are kept after they are created"
+}
+
+variable "parquet_build_requests_topic_id" {
+  type        = string
+  description = "Topic of requests to convert a dataset to Parquet"
+}

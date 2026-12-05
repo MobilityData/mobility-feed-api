@@ -393,6 +393,48 @@ class TestParquetBuilderTask(unittest.TestCase):
     @patch.dict(os.environ, ENV, clear=False)
     @patch("shared.common.gcp_utils.create_http_task_with_name")
     @patch("google.cloud.tasks_v2.CloudTasksClient")
+    def test_a_user_task_goes_to_the_same_workers(
+        self, mock_client_cls, mock_create_task
+    ):
+        from utils import create_http_parquet_builder_user_task
+        from sizing import Size
+        import json
+
+        mock_client_cls.return_value = MagicMock()
+
+        create_http_parquet_builder_user_task(
+            "task-1", size=Size.S, variant_basis="auto"
+        )
+
+        _, kwargs = mock_create_task.call_args
+        self.assertEqual(
+            json.loads(kwargs["body"].decode("utf-8")),
+            {"user_task_id": "task-1", "variant_basis": "auto"},
+        )
+        self.assertEqual(kwargs["queue_name"], "parquet-queue-s")
+        self.assertTrue(kwargs["url"].endswith("parquet-builder-s-dev"))
+        self.assertTrue(kwargs["raise_on_error"])
+
+    @patch.dict(
+        os.environ,
+        {k: v for k, v in ENV.items() if k != "PARQUET_BUILDER_QUEUE_L"},
+        clear=True,
+    )
+    @patch("shared.common.gcp_utils.create_http_task_with_name")
+    @patch("google.cloud.tasks_v2.CloudTasksClient")
+    def test_a_user_task_without_a_queue_raises(
+        self, mock_client_cls, mock_create_task
+    ):
+        """The trigger has recorded the task as started; skipping would strand it."""
+        from utils import create_http_parquet_builder_user_task
+
+        with self.assertRaises(RuntimeError):
+            create_http_parquet_builder_user_task("task-1")
+        mock_create_task.assert_not_called()
+
+    @patch.dict(os.environ, ENV, clear=False)
+    @patch("shared.common.gcp_utils.create_http_task_with_name")
+    @patch("google.cloud.tasks_v2.CloudTasksClient")
     def test_no_size_routes_to_the_largest(self, mock_client_cls, mock_create_task):
         """A caller that has not measured anything must not land on a worker that
         cannot finish the job."""

@@ -1,0 +1,61 @@
+# Parquet Build Trigger
+
+Starts the Parquet conversion of a dataset a user uploaded to the Garage, once, and
+queues it on the [Parquet Builder](../parquet_builder/README.md) worker sized for it.
+
+Subscribed to the `parquet-build-requests-<env>` topic, which receives:
+
+- **Upload notifications:** the user datasets bucket's `OBJECT_FINALIZE` events. Only
+  `<user_key>/uploads/<dataset_id>/source.zip` is acted on, and only when `user_key` is
+  the dataset owner's.
+- **API requests:** `{"user_dataset_id": "..."}`, published by `GET
+  /v1/garage/datasets/{id}` when the dataset is still waiting for its upload but the
+  file is already in the bucket, so a lost notification cannot leave it waiting.
+
+For each request it:
+
+1. Loads the dataset and its newest `garage` task from the users database. Unknown,
+   expired or another user's datasets are ignored.
+2. Stops if the task already has a tracking row, under any converter version.
+3. Reads the largest uncompressed file from the zip's central directory, without
+   downloading the zip, and picks the worker size with the builder's routing table.
+4. Records the task as `triggered` with `TaskExecutionTracker.try_trigger`, queues the
+   build, then commits. Of two requests at once, the second waits for the first and
+   then does nothing; if queuing fails, the record is rolled back.
+
+A build whose tracking row has not changed for 45 minutes has stalled: its worker died
+without recording anything, or its queued task was lost. The next request restarts it,
+one size up if it died while running, and records the stall as a failed attempt. Once
+the build's attempts are spent it is failed for good. The Garage API asks again for a
+stalled dataset while the user has it open, at most once every two minutes per API
+instance.
+
+A message that can never be acted on is acknowledged. Any other error is raised, so
+Pub/Sub redelivers the message.
+
+Catalog datasets are converted by the same builder, so a request for one could be
+handled here too, with its own message shape and starter.
+
+# GCP environment variables
+
+- `FEEDS_DATABASE_URL`, `USERS_DATABASE_URL` (secrets)
+- `USER_DATASETS_BUCKET_NAME`, `USER_DATA_SERVICE_ACCOUNT`, `USER_DATA_RETENTION_DAYS`
+- `PARQUET_BUILDER_QUEUE_S`, `PARQUET_BUILDER_QUEUE_M`, `PARQUET_BUILDER_QUEUE_L`,
+  `PROJECT_ID`, `GCP_REGION`, `ENVIRONMENT`: where builds are queued
+
+# Unit tests
+
+```bash
+scripts/api-tests.sh --folder functions-python/parquet_build_trigger
+```
+
+The tests use the local test databases (`docker-compose` `postgres-test`).
+
+# Monitoring
+
+- The function's error rate, and the age of the oldest unacknowledged message on the
+  topic's subscription: a failing trigger is retried for the subscription's retention
+  and then dropped.
+- `task_execution_log` rows with `task_name = garage` that are `triggered` or
+  `in_progress` for more than an hour, and `task_execution_attempt` rows with
+  `failure_kind = stalled`.

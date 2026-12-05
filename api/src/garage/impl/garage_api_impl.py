@@ -5,6 +5,7 @@ from typing import Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
 
 from feeds.impl.error_handling import raise_http_error
+from garage.impl import conversion_requests
 from garage_gen.apis.garage_api_base import BaseGarageApi
 from garage_gen.models.signed_upload import SignedUpload
 from garage_gen.models.upload_user_dataset_request import UploadUserDatasetRequest
@@ -112,11 +113,18 @@ class GarageApiImpl(BaseGarageApi):
 
     @with_users_db_session
     def get_user_dataset(self, id: str, db_session: Session) -> UserDataset:
-        row = _live_datasets(db_session, require_user_id()).filter(UserDatasetOrm.id == id).one_or_none()
+        user_id = require_user_id()
+        row = _live_datasets(db_session, user_id).filter(UserDatasetOrm.id == id).one_or_none()
         if row is None:
             raise_http_error(404, user_dataset_not_found)
         task_id = _garage_task_ids(db_session, [row.id]).get(row.id)
         state = user_task_state.task_states(TASK_KIND_GARAGE, [task_id]).get(task_id) if task_id else None
+        if task_id and (state is None or state.stalled):
+            # Not started as far as the tracker knows, or started and then stalled. If the file is
+            # there, ask for the conversion again: the upload's notification may have been lost, or the
+            # worker may have died without recording it. The web app polls this endpoint, and the
+            # trigger starts or restarts each conversion once, however many requests arrive.
+            conversion_requests.request_conversion(user_id, row.id)
         files = None
         if state is not None and state.status == TRACKER_COMPLETED:
             files = _garage_files(_task_files(db_session, task_id))
@@ -165,7 +173,7 @@ def _garage_task_ids(db_session: Session, dataset_ids: List[str]) -> Dict[str, s
         db_session.query(t_user_task_dataset.c.dataset_id, UserTaskOrm.id)
         .join(UserTaskOrm, UserTaskOrm.id == t_user_task_dataset.c.task_id)
         .filter(t_user_task_dataset.c.dataset_id.in_(dataset_ids), UserTaskOrm.kind == TASK_KIND_GARAGE)
-        .order_by(UserTaskOrm.created_at)
+        .order_by(UserTaskOrm.created_at, UserTaskOrm.id)
         .all()
     )
     return {dataset_id: task_id for dataset_id, task_id in rows}

@@ -1,0 +1,21 @@
+# Common packages
+functions-framework==3.*
+google-cloud-logging
+psycopg2-binary==2.9.6
+urllib3~=2.8.0
+requests~=2.33.1
+attrs~=23.1.0
+certifi~=2026.10.18
+cloudevents~=1.10.1
+
+# SQL Alchemy and Geo Alchemy
+SQLAlchemy==2.0.23
+geoalchemy2==0.14.7
+
+# Google specific packages for this function
+google-auth
+google-cloud-storage
+google-cloud-tasks
+
+# Configuration
+python-dotenv==1.2.2
