@@ -256,6 +256,9 @@ def _to_api(row: UserDatasetOrm, state: Optional[TaskState], files: Optional[Use
         status=status,
         phase=state.phase if reporting else None,
         progress=state.progress if reporting else None,
+        done=state.done if reporting else None,
+        total=state.total if reporting else None,
+        detail=state.detail if reporting else None,
         # The tracker's error message is the worker's raw exception, not meant for users.
         error=user_dataset_conversion_failed if status == UserDatasetStatus.FAILED else None,
         size_bytes=row.size_bytes,

@@ -237,11 +237,11 @@ class TestList:
         failed, failed_task = _add_dataset(db, user_id, created_at=now)
         retrying, retrying_task = _add_dataset(db, user_id, created_at=now - timedelta(minutes=5))
         track(triggered_task, "triggered")
-        track(running_task, "in_progress", metadata={"phase": "converting(stops.txt)", "done": 2, "total": 5})
+        track(running_task, "in_progress", metadata={"phase": "convert", "done": 2, "total": 5, "detail": "stops"})
         # A finished task keeps its last heartbeat; the API must not show it.
-        track(ready_task, "completed", metadata={"phase": "converting(trips.txt)", "done": 5, "total": 5})
-        track(failed_task, "failed", metadata={"phase": "converting(stops.txt)", "final": True})
-        track(retrying_task, "failed", metadata={"phase": "converting(stops.txt)", "done": 1, "total": 5})
+        track(ready_task, "completed", metadata={"phase": "convert", "done": 5, "total": 5, "detail": "trips"})
+        track(failed_task, "failed", metadata={"phase": "convert", "detail": "stops", "final": True})
+        track(retrying_task, "failed", metadata={"phase": "convert", "done": 1, "total": 5, "detail": "stops"})
 
         response = client.get("/v1/garage/datasets", headers=_headers(user_id))
 
@@ -250,15 +250,30 @@ class TestList:
         assert by_id[triggered]["status"] == "running"
         assert by_id[triggered]["phase"] is None and by_id[triggered]["progress"] is None
         assert by_id[running]["status"] == "running"
-        assert by_id[running]["phase"] == "converting(stops.txt)" and by_id[running]["progress"] == 40
+        assert by_id[running]["phase"] == "convert" and by_id[running]["progress"] == 40
+        assert (by_id[running]["done"], by_id[running]["total"], by_id[running]["detail"]) == (2, 5, "stops")
         assert by_id[ready]["status"] == "ready"
         assert by_id[ready]["phase"] is None and by_id[ready]["progress"] is None
+        assert by_id[ready]["done"] is None and by_id[ready]["total"] is None and by_id[ready]["detail"] is None
         assert by_id[failed]["status"] == "failed"
         assert by_id[failed]["error"] == user_dataset_conversion_failed
         assert by_id[failed]["phase"] is None
         # Not final: waiting for a retry, and its last phase is stale.
         assert by_id[retrying]["status"] == "running" and by_id[retrying]["error"] is None
         assert by_id[retrying]["phase"] is None and by_id[retrying]["progress"] is None
+        assert by_id[retrying]["done"] is None and by_id[retrying]["total"] is None
+        assert by_id[retrying]["detail"] is None
+
+    def test_unreadable_progress_is_left_out(self, db, make_user, track):
+        user_id = make_user()
+        dataset_id, task_id = _add_dataset(db, user_id)
+        track(task_id, "in_progress", metadata={"phase": "convert", "done": "2", "total": -1, "detail": 3})
+
+        dataset = client.get(f"/v1/garage/datasets/{dataset_id}", headers=_headers(user_id)).json()
+
+        assert dataset["phase"] == "convert"
+        assert dataset["done"] is None and dataset["total"] is None and dataset["detail"] is None
+        assert dataset["progress"] is None
 
     def test_unknown_tracker_status_reads_as_running(self, db, make_user, track):
         user_id = make_user()

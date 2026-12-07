@@ -1,6 +1,6 @@
 openapi: 3.0.0
 info:
-  version: 0.3.0
+  version: 0.4.0
   title: Mobility Database Garage API
   description: |
     API for a user's datasets in the GTFS Garage. See [https://mobilitydatabase.org/](https://mobilitydatabase.org/).
@@ -310,9 +310,9 @@ components:
           type: string
           nullable: true
           description: |
-            What the dataset's processing is doing, as text for display, such as `converting(stops.txt)`.
-            Set while the status is `running`. Do not parse it or rely on specific values: they may change.
-          example: converting(stops.txt)
+            The step the conversion is in: `start`, `download`, `extract`, `convert`, `upload` or `summarise`.
+            Set while the status is `running`, once known.
+          example: convert
         progress:
           type: integer
           minimum: 0
@@ -320,6 +320,19 @@ components:
           nullable: true
           description: Progress of the current phase as a percentage. Set while the status is `running`, once known.
           example: 40
+        done:
+          description: Units of the current step finished, out of `total`.
+          type: integer
+          nullable: true
+        total:
+          description: Units in the current step, or 0 when the step does not count them.
+          type: integer
+          nullable: true
+        detail:
+          description: What the current step is working on, such as the table being converted.
+          type: string
+          nullable: true
+          example: stop_times
         error:
           type: string
           nullable: true

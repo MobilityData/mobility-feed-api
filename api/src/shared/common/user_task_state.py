@@ -37,10 +37,13 @@ STALLED_AFTER_SECONDS = 45 * 60
 @dataclass(frozen=True)
 class TaskState:
     status: str  # one of the TRACKER_* statuses
-    phase: Optional[str]  # what the worker is doing, as display text, from its last heartbeat
+    phase: Optional[str]  # the worker's step code (start, extract, convert...), from its last heartbeat
     progress: Optional[int]  # percentage of the current phase, from the worker's last heartbeat
     final_failure: bool  # failed, and the worker will not retry it
     stalled: bool = False  # not finished, and nothing has happened for STALLED_AFTER_SECONDS
+    done: Optional[int] = None  # units of the current step finished, from the worker's last heartbeat
+    total: Optional[int] = None  # units in the current step, 0 when the step does not count them
+    detail: Optional[str] = None  # what the current step is working on, such as a table name
 
 
 @with_db_session
@@ -74,7 +77,7 @@ def last_activity_before(seconds: int):
 
 def _state(row: TaskExecutionLog, idle: bool = False) -> TaskState:
     metadata = row.metadata_ or {}
-    phase = metadata.get("phase")
+    phase, detail = metadata.get("phase"), metadata.get("detail")
     final_failure = row.status == TRACKER_FAILED and metadata.get(FINAL_FAILURE_KEY) is True
     return TaskState(
         status=row.status,
@@ -82,6 +85,9 @@ def _state(row: TaskExecutionLog, idle: bool = False) -> TaskState:
         progress=_progress(metadata),
         final_failure=final_failure,
         stalled=bool(idle) and row.status != TRACKER_COMPLETED and not final_failure,
+        done=_count(metadata.get("done")),
+        total=_count(metadata.get("total")),
+        detail=detail if isinstance(detail, str) and detail else None,
     )
 
 
@@ -91,3 +97,9 @@ def _progress(metadata: dict) -> Optional[int]:
     if not isinstance(done, (int, float)) or not isinstance(total, (int, float)) or total <= 0:
         return None
     return max(0, min(100, int(done * 100 / total)))
+
+
+def _count(value) -> Optional[int]:
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0:
+        return None
+    return int(value)
