@@ -75,3 +75,43 @@ def test_a_failure_never_reaches_the_caller(publisher):
     publisher.publish.return_value.result.side_effect = TimeoutError()
     with _uploaded(LONG_AGO):
         assert conversion_requests.request_conversion("user-1", "dataset-1") is False
+
+
+def test_a_catalog_request_publishes_the_dataset_stable_id(publisher):
+    conversion_requests.request_catalog_conversion("mdb-1210-202402121801")
+
+    topic_path, data = publisher.publish.call_args.args
+    assert topic_path == TOPIC
+    assert json.loads(data) == {"gtfs_dataset_id": "mdb-1210-202402121801"}
+
+
+def test_a_catalog_request_is_sent_once_per_interval(publisher):
+    conversion_requests.request_catalog_conversion("mdb-1210-202402121801")
+    conversion_requests.request_catalog_conversion("mdb-1210-202402121801")
+
+    assert publisher.publish.call_count == 1
+
+
+def test_a_catalog_request_never_shares_its_interval_with_a_user_dataset(publisher):
+    with _uploaded(LONG_AGO):
+        conversion_requests.request_conversion("user-1", "same-id")
+    conversion_requests.request_catalog_conversion("same-id")
+
+    assert publisher.publish.call_count == 2
+
+
+def test_a_catalog_request_that_fails_raises_and_can_be_retried(publisher):
+    publisher.publish.return_value.result.side_effect = TimeoutError()
+    with pytest.raises(TimeoutError):
+        conversion_requests.request_catalog_conversion("mdb-1210-202402121801")
+
+    publisher.publish.return_value.result.side_effect = None
+    conversion_requests.request_catalog_conversion("mdb-1210-202402121801")
+    assert publisher.publish.call_count == 2
+
+
+def test_a_catalog_request_without_a_topic_raises(monkeypatch, publisher):
+    monkeypatch.delenv(conversion_requests.TOPIC_ENV)
+    with pytest.raises(RuntimeError):
+        conversion_requests.request_catalog_conversion("mdb-1210-202402121801")
+    publisher.publish.assert_not_called()

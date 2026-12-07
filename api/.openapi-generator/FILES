@@ -98,3 +98,5 @@ src/garage_gen/models/user_dataset_file.py
 src/garage_gen/models/user_dataset_files.py
 src/garage_gen/models/user_dataset_status.py
 src/garage_gen/security_api.py
+src/garage_gen/models/gtfs_dataset_parquet.py
+src/garage_gen/models/gtfs_dataset_parquet_status.py

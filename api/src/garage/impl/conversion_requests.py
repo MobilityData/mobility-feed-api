@@ -1,10 +1,15 @@
-"""Asks for a dataset's conversion when the upload's own notification has not started it.
+"""Asks the parquet build requests topic for conversions: a user's dataset, or a catalog GTFS dataset.
+
+A user's dataset:
 
 An upload to the datasets bucket notifies the parquet build requests topic, and the trigger
 function subscribed to it starts the conversion. If that notification is lost or slow, the
 dataset would wait for its upload forever, so the API publishes a request for the dataset to
 the same topic when it sees the file is there. The trigger starts each conversion once,
 however many requests arrive.
+
+A catalog GTFS dataset is converted when a user asks to browse it and it has no Parquet, or its
+Parquet has expired. The trigger starts it unless it is converted or already under way.
 """
 
 import functools
@@ -59,17 +64,30 @@ def request_conversion(user_id: str, dataset_id: str) -> bool:
         return False
 
 
-def _requested_recently(dataset_id: str) -> bool:
+def request_catalog_conversion(dataset_stable_id: str) -> None:
+    """Ask for the Parquet build of a catalog GTFS dataset. Raises when the request was not sent."""
+    topic = os.getenv(TOPIC_ENV)
+    if not topic:
+        raise RuntimeError(f"{TOPIC_ENV} is not set")
+    key = f"catalog:{dataset_stable_id}"
+    if _requested_recently(key):
+        return
+    message = json.dumps({"gtfs_dataset_id": dataset_stable_id}).encode()
+    _publisher().publish(topic, message).result(timeout=PUBLISH_TIMEOUT_SECONDS)
+    _mark_requested(key)
+
+
+def _requested_recently(key: str) -> bool:
     """Whether this process asked for the dataset in the last REQUEST_INTERVAL_SECONDS."""
     with _last_requested_lock:
-        last = _last_requested.get(dataset_id)
+        last = _last_requested.get(key)
         return last is not None and time.monotonic() - last < REQUEST_INTERVAL_SECONDS
 
 
-def _mark_requested(dataset_id: str) -> None:
+def _mark_requested(key: str) -> None:
     now = time.monotonic()
     with _last_requested_lock:
         # Forget old entries so the map stays as small as the datasets being polled.
-        for key in [k for k, t in _last_requested.items() if now - t >= REQUEST_INTERVAL_SECONDS]:
-            del _last_requested[key]
-        _last_requested[dataset_id] = now
+        for stale in [k for k, t in _last_requested.items() if now - t >= REQUEST_INTERVAL_SECONDS]:
+            del _last_requested[stale]
+        _last_requested[key] = now

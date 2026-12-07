@@ -23,10 +23,10 @@ Subscribed to the parquet build requests topic, which carries two kinds of messa
   * `{"user_dataset_id": ...}`, published by the Garage API when it reports a dataset as
     waiting for its upload but the file is already there: the notification was lost,
     delayed, or is still being handled.
+  * `{"gtfs_dataset_id": ...}`, published by the Garage API when a user asks to browse a
+    catalog GTFS dataset that has no Parquet yet, or whose Parquet has expired.
 
-A message is parsed into a request, and each kind of request has its own starter. The
-builder converts catalog datasets too, so a request for one (by its stable id, say)
-would be one more parser and starter here.
+A message is parsed into a request, and each kind of request has its own starter.
 
 Starting a build records the task as `triggered` with `TaskExecutionTracker.try_trigger`
 before it is queued, in one transaction: of two requests at once, the second waits for
@@ -71,22 +71,27 @@ from shared.common.user_task_state import (
 )
 from shared.database.database import with_db_session
 from shared.database.users_database import UsersDatabase
-from shared.database_gen.sqlacodegen_models import TaskExecutionLog
+from shared.database_gen.sqlacodegen_models import Gtfsdataset, TaskExecutionLog
 from shared.helpers.logger import init_logger
 from shared.helpers.parquet_policy import (
     MAX_ATTEMPTS,
     PARQUET_CONVERTER_VERSION,
     SIZE_TIERS,
 )
+from shared.helpers.parquet_requests import enqueue_sizing, is_expired, size_for
 from shared.helpers.sizing import Basis, Size, choose_size
 from shared.helpers.task_execution.task_execution_tracker import (
+    STATUS_COMPLETED,
     STATUS_FAILED,
     STATUS_IN_PROGRESS,
     STATUS_TRIGGERED,
     TaskExecutionTracker,
 )
 from shared.helpers.task_execution.task_names import TaskName
-from shared.helpers.utils import create_http_parquet_builder_user_task
+from shared.helpers.utils import (
+    create_http_parquet_builder_task,
+    create_http_parquet_builder_user_task,
+)
 from shared.users_database_gen.sqlacodegen_models import (
     UserDataset,
     UserTask,
@@ -96,6 +101,7 @@ from shared.users_database_gen.sqlacodegen_models import (
 init_logger()
 
 USER_TASK_NAME = TaskName.GARAGE_CONVERSION.value
+CATALOG_TASK_NAME = TaskName.PARQUET_GENERATION.value
 OBJECT_FINALIZE = "OBJECT_FINALIZE"
 UPLOAD_OBJECT = re.compile(
     rf"^(?P<user_key>[0-9a-f]{{32}})/{UPLOADS_PREFIX}/(?P<dataset_id>[^/]+)/"
@@ -114,10 +120,23 @@ class UserDatasetRequest:
     user_key: Optional[str] = None
 
 
+@dataclass(frozen=True)
+class CatalogDatasetRequest:
+    """Convert a catalog GTFS dataset, by its stable id."""
+
+    dataset_stable_id: str
+
+
 def parse_request(
     message: dict, attributes: dict, uploads_bucket: Optional[str]
-) -> Optional[UserDatasetRequest]:
+) -> Optional[UserDatasetRequest | CatalogDatasetRequest]:
     """The request a message makes, or None when it asks for nothing this function does."""
+    catalog_dataset_id = message.get("gtfs_dataset_id")
+    if catalog_dataset_id is not None:
+        if isinstance(catalog_dataset_id, str) and catalog_dataset_id:
+            return CatalogDatasetRequest(catalog_dataset_id)
+        return None
+
     dataset_id = message.get("user_dataset_id")
     if dataset_id is not None:
         return UserDatasetRequest(dataset_id) if isinstance(dataset_id, str) else None
@@ -141,6 +160,8 @@ def parquet_build_trigger(cloud_event: CloudEvent) -> str:
     if request is None:
         logging.info("Ignoring a message that requests no build: %s", attributes)
         return "ignored"
+    if isinstance(request, CatalogDatasetRequest):
+        return start_catalog_dataset_conversion(request)
     return start_user_dataset_conversion(request)
 
 
@@ -228,6 +249,75 @@ def start_user_dataset_conversion(
         outcome,
     )
     return outcome
+
+
+@with_db_session
+def start_catalog_dataset_conversion(
+    request: CatalogDatasetRequest, db_session: Session = None
+) -> str:
+    """Queue the Parquet build of a catalog dataset, unless it is converted or under way.
+
+    A failed build, a stalled one and an expired set are started again: the request
+    comes from a user asking to browse the dataset now. Returns what happened, for the
+    log and the tests.
+    """
+    dataset_stable_id = request.dataset_stable_id
+    dataset = (
+        db_session.query(Gtfsdataset)
+        .filter(Gtfsdataset.stable_id == dataset_stable_id)
+        .one_or_none()
+    )
+    if dataset is None:
+        logging.info("No catalog GTFS dataset %s", dataset_stable_id)
+        return "ignored"
+    feed = dataset.feed
+
+    tracker = TaskExecutionTracker(
+        task_name=CATALOG_TASK_NAME,
+        run_id=PARQUET_CONVERTER_VERSION,
+        db_session=db_session,
+    )
+    tracker.start_run(params={"converter_version": PARQUET_CONVERTER_VERSION})
+    db_session.commit()
+
+    row = tracker.get_entity(dataset_stable_id)
+    if row is not None:
+        if row.status == STATUS_COMPLETED and not is_expired(row.metadata_ or {}):
+            logging.info("Dataset %s is already converted", dataset_stable_id)
+            return "already converted"
+        if row.status in (STATUS_TRIGGERED, STATUS_IN_PROGRESS) and not _is_stalled(
+            db_session, row.id
+        ):
+            logging.info("Dataset %s is already being converted", dataset_stable_id)
+            return "already started"
+
+    sizing = enqueue_sizing(size_for(db_session, feed, dataset))
+    # Committed before the queueing, as the Operations API does: the builder can be
+    # dispatched before this returns, and an unconditional upsert written after it
+    # could move its row from `in_progress` back to `triggered`.
+    tracker.mark_triggered(
+        dataset_stable_id,
+        metadata={"phase": "start", "done": 0, "total": 0, "detail": ""},
+    )
+    db_session.commit()
+    try:
+        create_http_parquet_builder_task(
+            feed.stable_id, dataset_stable_id, require_queue=True, **sizing
+        )
+    except Exception as error:
+        # Left `triggered`, the dataset would read as being converted until it stalls.
+        tracker.mark_failed(
+            dataset_stable_id, error_message=f"Could not start the conversion: {error}"
+        )
+        db_session.commit()
+        raise
+    logging.info(
+        "Queued dataset %s on the %s worker (%s)",
+        dataset_stable_id,
+        sizing["size"].value,
+        sizing["variant_basis"],
+    )
+    return "started"
 
 
 def _stalled_rows(row_id):

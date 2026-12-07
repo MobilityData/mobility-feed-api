@@ -1780,6 +1780,7 @@ resource "google_cloudfunctions2_function" "parquet_build_trigger" {
       GCP_REGION                = var.gcp_region
       SERVICE_ACCOUNT_EMAIL     = google_service_account.functions_service_account.email
       USER_DATASETS_BUCKET_NAME = var.user_datasets_bucket_name
+      DATASETS_BUCKET_NAME      = "${var.datasets_bucket_name}-${var.environment}"
       USER_DATA_SERVICE_ACCOUNT = var.user_data_service_account_email
       USER_DATA_RETENTION_DAYS  = tostring(var.user_data_retention_days)
       PARQUET_BUILDER_QUEUE_S   = google_cloud_tasks_queue.parquet_builder_task_queue["s"].name

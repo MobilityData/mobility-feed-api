@@ -952,6 +952,7 @@ def create_http_parquet_builder_task(
     size: Optional["Size"] = None,
     variant_basis: Optional[str] = None,
     override: Optional[str] = None,
+    require_queue: bool = False,
 ) -> None:
     """
     Create a task to render a dataset as Parquet, on the worker sized for it.
@@ -967,6 +968,9 @@ def create_http_parquet_builder_task(
     The task is unnamed. A name after the dataset stays reserved for about an hour after
     the task completes, so a retry after a failed conversion would be dropped as a
     duplicate. Deduplication is the builder's database claim.
+
+    A missing queue is logged and skipped unless `require_queue` is set, in which case it
+    raises: a caller with no operator behind it cannot leave the dataset waiting.
     """
     _enqueue_parquet_build(
         {
@@ -982,7 +986,7 @@ def create_http_parquet_builder_task(
         },
         size=size,
         label=dataset_stable_id,
-        require_queue=False,
+        require_queue=require_queue,
     )
 
 

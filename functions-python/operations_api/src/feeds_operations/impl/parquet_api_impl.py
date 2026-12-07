@@ -25,12 +25,9 @@ The GET never starts work. Starting is the POST, which a client calls once.
 """
 
 import logging
-import os
-from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import HTTPException
-from google.cloud import storage
 from pydantic import StrictStr
 from sqlalchemy.orm import Session
 
@@ -39,14 +36,9 @@ from feeds_gen.models.parquet_dataset_state import ParquetDatasetState
 from feeds_gen.models.parquet_generate_request import ParquetGenerateRequest
 from shared.database.database import with_db_session
 from shared.database_gen.sqlacodegen_models import Gtfsdataset, Gtfsfeed
-from shared.helpers.parquet_policy import (
-    PARQUET_CONVERTER_VERSION,
-    COMPRESSION_RATIO,
-    SIZE_CONFIG_KEY,
-    SIZE_CONFIG_NAMESPACE,
-    SIZE_TIERS,
-)
-from shared.helpers.sizing import Basis, Routing, size_for_dataset
+from shared.helpers.parquet_policy import PARQUET_CONVERTER_VERSION
+from shared.helpers.parquet_requests import enqueue_sizing, is_expired, size_for
+from shared.helpers.sizing import Routing
 from shared.helpers.task_execution.task_execution_tracker import (
     STATUS_COMPLETED,
     STATUS_FAILED,
@@ -242,84 +234,12 @@ def _resolve(
 
 def _enqueue_sizing(db_session: Session, feed, dataset) -> dict:
     """The sizing arguments for the enqueue, flattened."""
-    routing = _size_for(db_session, feed, dataset)
-    return {
-        "size": routing.size,
-        "variant_basis": routing.basis.value,
-        # Only an override is an override. Both of the other bases are the routing
-        # deciding for itself, whether or not it had a measurement to decide on.
-        "override": (
-            routing.size.value
-            if routing.basis in (Basis.OPERATOR, Basis.AUTO)
-            else None
-        ),
-    }
-
-
-def _stored_archive_bytes(feed_stable_id: str, dataset_stable_id: str):
-    """The archive object's own size, as the last rung of the measurement.
-
-    Only called when the database has no size for the dataset at all. That happens for
-    anything processed before the size columns existed, and the consequence without this
-    is severe out of proportion to the cause: a 540 KB feed routed to the 16Gi worker
-    because a column was never backfilled. The object is right there with its size in its
-    metadata, so one request answers it.
-
-    The builder resolves the archive the same way (`_archive_size`), which is why this
-    does not need its own notion of where a dataset lives.
-    """
-
-    def read() -> Optional[int]:
-        bucket_name = os.getenv("DATASETS_BUCKET_NAME")
-        if not bucket_name:
-            return None
-        blob = (
-            storage.Client()
-            .bucket(bucket_name)
-            .get_blob(f"{feed_stable_id}/{dataset_stable_id}/{dataset_stable_id}.zip")
-        )
-        return int(blob.size) if blob and blob.size else None
-
-    return read
+    return enqueue_sizing(_size_for(db_session, feed, dataset))
 
 
 def _size_for(db_session: Session, feed, dataset) -> Routing:
-    """Which worker should build this dataset, and why.
-
-    A thin wrapper over the shared helper: everything here is the Parquet builder's own
-    policy - its bands, its config namespace - and none of the mechanism.
-    """
-    return size_for_dataset(
-        db_session,
-        feed,
-        dataset,
-        tiers=SIZE_TIERS,
-        namespace=SIZE_CONFIG_NAMESPACE,
-        key=SIZE_CONFIG_KEY,
-        compression_ratio=COMPRESSION_RATIO,
-        archive_bytes=_stored_archive_bytes(feed.stable_id, dataset.stable_id),
-    )
-
-
-def _is_expired(metadata: dict) -> bool:
-    """True once the set has passed the expiry its build recorded.
-
-    The objects are deleted by the bucket's lifecycle rule, on GCS's own schedule and
-    with no promptness guarantee, so the row cannot be trusted to disappear with them.
-    Reading the expiry here is what makes the dataset report `absent` on the date and
-    rebuild on the next request. Rows written without an expiry never expire.
-    """
-    raw = metadata.get("expires_at")
-    if not raw:
-        return False
-    try:
-        expires_at = datetime.fromisoformat(raw)
-    except (TypeError, ValueError):
-        logging.warning("Ignoring unparsable expires_at %r", raw)
-        return False
-    if expires_at.tzinfo is None:
-        expires_at = expires_at.replace(tzinfo=timezone.utc)
-    return expires_at <= datetime.now(timezone.utc)
+    """Which worker should build this dataset, and why."""
+    return size_for(db_session, feed, dataset)
 
 
 def _state_of(db_session: Session, feed, dataset) -> ParquetDatasetState:
@@ -344,7 +264,7 @@ def _state_of(db_session: Session, feed, dataset) -> ParquetDatasetState:
     metadata = row.metadata_ or {}
 
     if row.status == STATUS_COMPLETED:
-        if _is_expired(metadata):
+        if is_expired(metadata):
             # The files are gone, or about to be. `absent` is also what lets the next
             # request rebuild: `handle_generate` re-triggers it, which `try_acquire`
             # accepts, where a `completed` row would have been refused.

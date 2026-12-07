@@ -1,6 +1,6 @@
 openapi: 3.0.0
 info:
-  version: 0.2.0
+  version: 0.3.0
   title: Mobility Database Garage API
   description: |
     API for a user's datasets in the GTFS Garage. See [https://mobilitydatabase.org/](https://mobilitydatabase.org/).
@@ -155,6 +155,62 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
 
+  /v1/garage/gtfs_datasets/{id}/parquet:
+    parameters:
+      - $ref: "#/components/parameters/gtfs_dataset_id"
+    get:
+      summary: Get the Parquet state of a catalog GTFS dataset
+      description: |
+        Returns whether a GTFS dataset from the Mobility Database catalog has been converted to Parquet, and how far
+        along a conversion is. Once the status is `ready`, `base_url` is where the files are served:
+        `{base_url}/manifest.json` describes the dataset and each table is `{base_url}/{table}.parquet`. The files
+        are public and answer HTTP range requests. Never starts a conversion, so it is safe to poll.
+      operationId: getGtfsDatasetParquet
+      tags:
+        - "garage"
+      security:
+        - Authentication: []
+      responses:
+        "200":
+          description: The dataset's Parquet state, including `absent` when it has not been converted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GtfsDatasetParquet"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/GtfsDatasetNotFound"
+    post:
+      summary: Convert a catalog GTFS dataset to Parquet
+      description: |
+        Starts converting a GTFS dataset from the Mobility Database catalog to Parquet, unless it is already
+        converted or being converted. The conversion runs in the background: poll the GET on this path until the
+        status is `ready` or `failed`. The converted files expire after a while; asking again after that converts
+        the dataset again.
+      operationId: convertGtfsDatasetToParquet
+      tags:
+        - "garage"
+      security:
+        - Authentication: []
+      responses:
+        "200":
+          description: |
+            The dataset's Parquet state. `preparing` when a conversion was started or is already running, `ready`
+            when the dataset is already converted.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GtfsDatasetParquet"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/GtfsDatasetNotFound"
+
 components:
   parameters:
     dataset_id:
@@ -165,6 +221,14 @@ components:
       schema:
         type: string
         example: 3f1c2d9e-8b7a-4c5d-9e0f-1a2b3c4d5e6f
+    gtfs_dataset_id:
+      name: id
+      in: path
+      description: The catalog GTFS dataset's ID.
+      required: true
+      schema:
+        type: string
+        example: mdb-1210-202402121801
     limit:
       name: limit
       in: query
@@ -204,6 +268,12 @@ components:
             $ref: "#/components/schemas/Error"
     NotFound:
       description: No dataset with this ID belongs to the user, or the dataset has expired.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    GtfsDatasetNotFound:
+      description: No GTFS dataset with this ID exists in the catalog.
       content:
         application/json:
           schema:
@@ -386,6 +456,70 @@ components:
           format: uri
           description: URL of the file.
 
+    GtfsDatasetParquet:
+      type: object
+      description: |
+        Where the Parquet conversion of a catalog GTFS dataset stands. `base_url` and `expires_at` are set when the
+        status is `ready`, `phase`, `done`, `total` and `detail` when it is `preparing`, and `message` when it is
+        `failed`.
+      required:
+        - id
+        - status
+      properties:
+        id:
+          description: The catalog GTFS dataset's ID.
+          type: string
+          example: mdb-1210-202402121801
+        status:
+          $ref: "#/components/schemas/GtfsDatasetParquetStatus"
+        base_url:
+          description: |
+            Where the Parquet files are served, without a trailing slash. `{base_url}/manifest.json` describes the
+            dataset and each table is `{base_url}/{table}.parquet`.
+          type: string
+          format: url
+          nullable: true
+          example: https://storage.googleapis.com/mobilitydata-datasets-prod/mdb-1210/mdb-1210-202402121801/parquet
+        expires_at:
+          description: When the converted files are deleted.
+          type: string
+          format: date-time
+          nullable: true
+        phase:
+          description: |
+            The step the conversion is in: `start`, `download`, `extract`, `convert`, `upload` or `summarise`.
+          type: string
+          nullable: true
+          example: convert
+        done:
+          description: Units of the current step finished, out of `total`.
+          type: integer
+          nullable: true
+        total:
+          description: Units in the current step, or 0 when the step does not count them.
+          type: integer
+          nullable: true
+        detail:
+          description: What the current step is working on, such as the table being converted.
+          type: string
+          nullable: true
+          example: stop_times
+        message:
+          description: Why the conversion failed.
+          type: string
+          nullable: true
+    GtfsDatasetParquetStatus:
+      description: |
+        - `absent`: not converted, or the converted files have expired.
+        - `preparing`: being converted.
+        - `ready`: converted; read it from `base_url`.
+        - `failed`: the conversion failed. Asking again starts a new one.
+      type: string
+      enum:
+        - absent
+        - preparing
+        - ready
+        - failed
     Error:
       type: object
       required:

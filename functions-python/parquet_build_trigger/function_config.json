@@ -1,6 +1,6 @@
 {
   "name": "parquet-build-trigger",
-  "description": "Starts the Parquet conversion of a dataset once, when its file is uploaded or the Garage API asks",
+  "description": "Starts the Parquet conversion of a dataset once: a Garage upload when its file arrives or the Garage API asks, or a catalog GTFS dataset a Garage user asked to browse",
   "entry_point": "parquet_build_trigger",
   "timeout": 120,
   "memory": "512Mi",
@@ -16,6 +16,9 @@
     },
     {
       "key": "USER_DATA_RETENTION_DAYS"
+    },
+    {
+      "key": "DATASETS_BUCKET_NAME"
     }
   ],
   "secret_environment_variables": [

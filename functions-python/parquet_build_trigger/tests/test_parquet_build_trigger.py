@@ -34,6 +34,8 @@ from shared.common.user_data_paths import upload_object_name, user_storage_key
 from shared.database.database import Database
 from shared.database.users_database import UsersDatabase
 from shared.database_gen.sqlacodegen_models import (
+    Gtfsdataset,
+    Gtfsfeed,
     TaskExecutionAttempt,
     TaskExecutionLog,
 )
@@ -113,10 +115,18 @@ class TestParseRequest(unittest.TestCase):
             main.UserDatasetRequest("dataset-1"),
         )
 
+    def test_a_catalog_request_names_the_dataset(self):
+        self.assertEqual(
+            main.parse_request({"gtfs_dataset_id": "mdb-1-2024"}, {}, UPLOADS),
+            main.CatalogDatasetRequest("mdb-1-2024"),
+        )
+
     def test_anything_else_is_ignored(self):
         key = user_storage_key("user-1")
         for message, attributes in (
             ({"user_dataset_id": 3}, {}),
+            ({"gtfs_dataset_id": 3}, {}),
+            ({"gtfs_dataset_id": ""}, {}),
             ({}, {}),
             (
                 {"bucket": UPLOADS, "name": upload_object_name("u", "d")},
@@ -515,3 +525,136 @@ class TestRestartsStalledBuilds(TriggerTestCase):
 
         self.assertEqual(sorted(results), ["already started", "restarted"], results)
         self.enqueue.assert_called_once()
+
+
+class TestCatalogDatasets(unittest.TestCase):
+    """A Garage user asked to browse a catalog dataset: start its build unless it is converted or under way."""
+
+    @classmethod
+    def setUpClass(cls):
+        TriggerTestCase.setUpClass.__func__(cls)
+
+    @classmethod
+    def tearDownClass(cls):
+        TriggerTestCase.tearDownClass.__func__(cls)
+
+    def setUp(self):
+        suffix = uuid.uuid4().hex[:12]
+        self.feed_id, self.feed_stable_id = str(uuid.uuid4()), f"test-feed-{suffix}"
+        self.dataset_stable_id = f"{self.feed_stable_id}-202401010000"
+        with Database().start_db_session() as session:
+            session.add(
+                Gtfsfeed(
+                    id=self.feed_id,
+                    stable_id=self.feed_stable_id,
+                    data_type="gtfs",
+                    producer_url="https://example.org/gtfs.zip",
+                    authentication_type="0",
+                    status="active",
+                )
+            )
+            session.flush()
+            session.add(
+                Gtfsdataset(
+                    id=str(uuid.uuid4()),
+                    feed_id=self.feed_id,
+                    stable_id=self.dataset_stable_id,
+                    hosted_url="https://example.org/dataset.zip",
+                )
+            )
+        self.enqueue = MagicMock()
+        patcher = patch.object(main, "create_http_parquet_builder_task", self.enqueue)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        with Database().start_db_session() as session:
+            for model in (TaskExecutionLog, TaskExecutionAttempt):
+                session.query(model).filter(
+                    model.entity_id == self.dataset_stable_id
+                ).delete(synchronize_session=False)
+            session.query(Gtfsdataset).filter(
+                Gtfsdataset.feed_id == self.feed_id
+            ).delete(synchronize_session=False)
+            session.query(Gtfsfeed).filter(Gtfsfeed.id == self.feed_id).delete(
+                synchronize_session=False
+            )
+
+    def track(self, status, metadata=None, triggered_at=None):
+        with Database().start_db_session() as session:
+            session.add(
+                TaskExecutionLog(
+                    task_name=main.CATALOG_TASK_NAME,
+                    entity_id=self.dataset_stable_id,
+                    run_id=main.PARQUET_CONVERTER_VERSION,
+                    status=status,
+                    metadata_=metadata,
+                    triggered_at=triggered_at or _utc_now(),
+                )
+            )
+
+    def status(self):
+        with Database().start_db_session() as session:
+            return [
+                row.status
+                for row in session.query(TaskExecutionLog).filter(
+                    TaskExecutionLog.entity_id == self.dataset_stable_id
+                )
+            ]
+
+    def trigger(self, dataset_stable_id=None):
+        return main.parquet_build_trigger(
+            _event({"gtfs_dataset_id": dataset_stable_id or self.dataset_stable_id})
+        )
+
+    def test_an_unconverted_dataset_is_queued_and_marked_triggered(self):
+        self.assertEqual(self.trigger(), "started")
+
+        args, kwargs = self.enqueue.call_args
+        self.assertEqual(args, (self.feed_stable_id, self.dataset_stable_id))
+        self.assertTrue(kwargs["require_queue"])
+        self.assertEqual(kwargs["size"], Size.L)
+        self.assertEqual(self.status(), ["triggered"])
+
+    def test_a_converted_dataset_is_left_alone(self):
+        expires = (datetime.now(timezone.utc) + timedelta(days=5)).isoformat()
+        self.track("completed", {"base_url": "https://x", "expires_at": expires})
+
+        self.assertEqual(self.trigger(), "already converted")
+        self.enqueue.assert_not_called()
+
+    def test_an_expired_dataset_is_converted_again(self):
+        expires = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+        self.track("completed", {"base_url": "https://x", "expires_at": expires})
+
+        self.assertEqual(self.trigger(), "started")
+        self.enqueue.assert_called_once()
+
+    def test_a_running_build_is_left_alone(self):
+        self.track("in_progress")
+
+        self.assertEqual(self.trigger(), "already started")
+        self.enqueue.assert_not_called()
+
+    def test_a_stalled_build_is_started_again(self):
+        self.track("in_progress", triggered_at=_utc_now() - timedelta(hours=2))
+
+        self.assertEqual(self.trigger(), "started")
+        self.enqueue.assert_called_once()
+
+    def test_a_failed_build_is_started_again(self):
+        self.track("failed")
+
+        self.assertEqual(self.trigger(), "started")
+        self.assertEqual(self.status(), ["triggered"])
+
+    def test_an_unknown_dataset_is_ignored(self):
+        self.assertEqual(self.trigger("no-such-dataset"), "ignored")
+        self.enqueue.assert_not_called()
+
+    def test_a_failed_enqueue_marks_the_build_failed_and_is_redelivered(self):
+        self.enqueue.side_effect = RuntimeError("no queue")
+
+        with self.assertRaises(RuntimeError):
+            self.trigger()
+        self.assertEqual(self.status(), ["failed"])

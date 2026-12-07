@@ -1,7 +1,8 @@
 # Parquet Build Trigger
 
-Starts the Parquet conversion of a dataset a user uploaded to the Garage, once, and
-queues it on the [Parquet Builder](../parquet_builder/README.md) worker sized for it.
+Starts the Parquet conversion of a dataset, once, and queues it on the
+[Parquet Builder](../parquet_builder/README.md) worker sized for it: a dataset a user
+uploaded to the Garage, or a catalog GTFS dataset a Garage user asked to browse.
 
 Subscribed to the `parquet-build-requests-<env>` topic, which receives:
 
@@ -11,8 +12,11 @@ Subscribed to the `parquet-build-requests-<env>` topic, which receives:
 - **API requests:** `{"user_dataset_id": "..."}`, published by `GET
   /v1/garage/datasets/{id}` when the dataset is still waiting for its upload but the
   file is already in the bucket, so a lost notification cannot leave it waiting.
+- **Catalog requests:** `{"gtfs_dataset_id": "..."}`, published by `POST
+  /v1/garage/gtfs_datasets/{id}/parquet` when the dataset has no Parquet, or its Parquet
+  failed, stalled or expired.
 
-For each request it:
+For each user dataset request it:
 
 1. Loads the dataset and its newest `garage` task from the users database. Unknown,
    expired or another user's datasets are ignored.
@@ -33,8 +37,11 @@ instance.
 A message that can never be acted on is acknowledged. Any other error is raised, so
 Pub/Sub redelivers the message.
 
-Catalog datasets are converted by the same builder, so a request for one could be
-handled here too, with its own message shape and starter.
+For a catalog request it does what `POST /v1/operations/gtfs_datasets/{id}/parquet` does,
+with the same sizing (`helpers/parquet_requests.py`): it stops if the dataset is converted
+and not expired, or a build is running and not stalled; otherwise it records the dataset
+as `triggered`, commits, and queues the build. If queuing fails, the dataset is marked
+`failed` and the message is redelivered.
 
 # GCP environment variables
 
@@ -42,6 +49,8 @@ handled here too, with its own message shape and starter.
 - `USER_DATASETS_BUCKET_NAME`, `USER_DATA_SERVICE_ACCOUNT`, `USER_DATA_RETENTION_DAYS`
 - `PARQUET_BUILDER_QUEUE_S`, `PARQUET_BUILDER_QUEUE_M`, `PARQUET_BUILDER_QUEUE_L`,
   `PROJECT_ID`, `GCP_REGION`, `ENVIRONMENT`: where builds are queued
+- `DATASETS_BUCKET_NAME`: the catalog datasets bucket, read for an archive's size when
+  the database has none
 
 # Unit tests
 

@@ -1,3 +1,4 @@
+import logging
 import uuid
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
@@ -5,8 +6,10 @@ from typing import Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
 
 from feeds.impl.error_handling import raise_http_error
-from garage.impl import conversion_requests
+from garage.impl import catalog_parquet, conversion_requests
 from garage_gen.apis.garage_api_base import BaseGarageApi
+from garage_gen.models.gtfs_dataset_parquet import GtfsDatasetParquet
+from garage_gen.models.gtfs_dataset_parquet_status import GtfsDatasetParquetStatus
 from garage_gen.models.signed_upload import SignedUpload
 from garage_gen.models.upload_user_dataset_request import UploadUserDatasetRequest
 from garage_gen.models.upload_user_dataset_response import UploadUserDatasetResponse
@@ -15,6 +18,8 @@ from garage_gen.models.user_dataset_file import UserDatasetFile
 from garage_gen.models.user_dataset_files import UserDatasetFiles
 from garage_gen.models.user_dataset_status import UserDatasetStatus
 from shared.common.error_handling import (
+    gtfs_dataset_not_found,
+    parquet_conversion_not_started,
     request_body_required,
     user_dataset_conversion_failed,
     user_dataset_not_found,
@@ -29,6 +34,7 @@ from shared.common.user_task_state import (
     TRACKER_TRIGGERED,
     TaskState,
 )
+from shared.database.database import with_db_session
 from shared.database.users_database import with_users_db_session
 from shared.users_database_gen.sqlacodegen_models import UserDataset as UserDatasetOrm
 from shared.users_database_gen.sqlacodegen_models import UserTask as UserTaskOrm
@@ -151,6 +157,28 @@ class GarageApiImpl(BaseGarageApi):
         # Bulk deletes so the database cascades to user_task_dataset and user_task_file.
         db_session.query(UserTaskOrm).filter(UserTaskOrm.id.in_(task_ids)).delete(synchronize_session=False)
         db_session.query(UserDatasetOrm).filter(UserDatasetOrm.id == row.id).delete(synchronize_session=False)
+
+    @with_db_session
+    def get_gtfs_dataset_parquet(self, id: str, db_session: Session) -> GtfsDatasetParquet:
+        if not catalog_parquet.dataset_exists(db_session, id):
+            raise_http_error(404, gtfs_dataset_not_found)
+        return catalog_parquet.parquet_state(db_session, id)
+
+    @with_db_session
+    def convert_gtfs_dataset_to_parquet(self, id: str, db_session: Session) -> GtfsDatasetParquet:
+        if not catalog_parquet.dataset_exists(db_session, id):
+            raise_http_error(404, gtfs_dataset_not_found)
+        state = catalog_parquet.parquet_state(db_session, id)
+        if state.status in (GtfsDatasetParquetStatus.READY, GtfsDatasetParquetStatus.PREPARING):
+            return state
+        # The trigger records the conversion as started within seconds; until then a poll still
+        # reads `absent`, which the web app's viewer shows as preparing once it has asked.
+        try:
+            conversion_requests.request_catalog_conversion(id)
+        except Exception:
+            logging.exception("Could not request the Parquet conversion of %s", id)
+            raise_http_error(503, parquet_conversion_not_started)
+        return catalog_parquet.preparing(id)
 
 
 def _live_datasets(db_session: Session, user_id: str):
