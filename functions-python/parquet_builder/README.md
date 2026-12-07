@@ -69,13 +69,15 @@ learns what it holds:
 {
   "version": 2,
   "generated_at": "2026-09-17T22:41:03+00:00",
-  "converter_version": "2",
+  "gtfs_garage": "0.7.0",
   "source":  { "kind": "zip", "bytes": 4821334 },
   "totals":  { "uncompressed_bytes": 18422910, "stored_bytes": 903411 },
   "tables": [
     { "name": "stops", "file": "stops.parquet", "rows": 4821, "columns": 12,
-      "bytes": 481223, "compressed_bytes": 92210, "parquet_bytes": 41880 }
-  ]
+      "bytes": 481223, "compressed_bytes": 92210, "parquet_bytes": 41880,
+      "lines": "exact" }
+  ],
+  "converter_version": "core-2"
 }
 ```
 
@@ -104,10 +106,15 @@ way a retry would fix - a corrupt archive is still corrupt on the second deliver
 
 ## What the conversion guarantees
 
+The conversion is [gtfs-garage-core](https://pypi.org/project/gtfs-garage-core/)'s,
+pinned in `requirements.txt`, so a dataset is exactly what GTFS Garage's viewer reads.
+`src/converter.py` keeps the builder's side: fetching, one table at a time, and the
+sizes only the archive knows.
+
 Two properties are load-bearing for the reader and break *silently* rather than loudly
 if they change, so they are asserted in `tests/test_converter.py`:
 
-- **Every column is text.** The reader filters with `ILIKE` and `= ''`; a typed column
+- **Every GTFS column is text** (`_line`, below, is a number and not a GTFS column). The reader filters with `ILIKE` and `= ''`; a typed column
   still renders but stops matching. `ALL_VARCHAR` on the way in is what guarantees it
   on the way out.
 - **An empty CSV field becomes NULL**, not an empty string, because the reader rewrites
@@ -117,11 +124,17 @@ Table names are the GTFS file stem (`stops.txt` → `stops`), plus `locations` f
 from `locations.geojson`. A file with no header row is skipped; a header with no data
 rows is kept, since an empty `frequencies.txt` is a legitimate part of a feed.
 
-`PARQUET_CONVERTER_VERSION` in `src/converter.py` is the run id of the tracking rows,
-and must match the constant of the same name in the Operations API implementation.
-Bump it when the output changes in a way that makes previously written files wrong: a
-bump invalidates every dataset's artifacts rather than serving files a newer reader no
-longer matches. It went to `"2"` with manifest v2, so datasets built before that report
+Each row's line in its source file is the one gtfs-validator reports as `csvRowNumber`.
+When every record is one line it is the row's position plus two and nothing is stored;
+when a quoted value spans lines, or rows were dropped, the table gets a `_line` column.
+The manifest's `lines` says which tables were checked (`exact`) and which could not be
+(`approximate`).
+
+`PARQUET_CONVERTER_VERSION` is the run id of the tracking rows: `core-` and the core's
+`CONVERTER_VERSION`, which the core bumps when the files change in a way that makes
+earlier ones wrong. The Operations API reads status under the copy in
+`helpers/parquet_policy.py`, and `tests/test_main.py` fails until that copy matches, so
+upgrading to such a release means bumping both. A new run id makes every dataset report
 as `absent` and rebuild on first request.
 
 ## Retention
@@ -485,7 +498,7 @@ scripts/parquet-generate-local.sh ./extracted/
 ```
 
 Output goes to `.dist/parquet/<source>` unless `--out` says otherwise. The virtualenv
-and `duckdb` are provisioned on first run; nothing else is needed.
+and the pinned `gtfs-garage-core` are provisioned on first run; nothing else is needed.
 
 ## Serving it to a browser
 

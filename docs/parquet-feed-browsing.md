@@ -348,13 +348,15 @@ only place the table list, counts and sizes live.
 {
   "version": 2,
   "generated_at": "2026-09-17T22:41:03+00:00",
-  "converter_version": "2",
+  "gtfs_garage": "0.7.0",
   "source":  { "kind": "zip", "bytes": 4821334 },
   "totals":  { "uncompressed_bytes": 18422910, "stored_bytes": 903411 },
   "tables": [
     { "name": "stops", "file": "stops.parquet", "rows": 4821, "columns": 12,
-      "bytes": 481223, "compressed_bytes": 92210, "parquet_bytes": 41880 }
-  ]
+      "bytes": 481223, "compressed_bytes": 92210, "parquet_bytes": 41880,
+      "lines": "exact" }
+  ],
+  "converter_version": "core-2"
 }
 ```
 
@@ -362,7 +364,8 @@ only place the table list, counts and sizes live.
 |---|---|
 | `version` | Manifest format version, integer, currently `2` |
 | `generated_at` | ISO-8601 UTC, seconds precision |
-| `converter_version` | The builder's converter version, a string. Matches the `run_id` of the tracking row |
+| `gtfs_garage` | The gtfs-garage-core version that converted it |
+| `converter_version` | The builder's converter version, a string (`core-2`). Matches the `run_id` of the tracking row |
 | `source.kind` | `zip` or `folder` |
 | `source.bytes` | Size of the originating archive, nullable |
 | `totals.uncompressed_bytes` | Sum of table `bytes` where known |
@@ -370,18 +373,22 @@ only place the table list, counts and sizes live.
 | `tables[].name` | Table name: the GTFS file stem (`stops.txt` to `stops`), plus `locations` for `locations.geojson` |
 | `tables[].file` | `{name}.parquet` |
 | `tables[].rows` | Row count, read from the Parquet footer |
-| `tables[].columns` | Column count |
+| `tables[].columns` | Column count, not counting `_line` |
 | `tables[].bytes` | **Source** file size, nullable |
 | `tables[].compressed_bytes` | Size inside the zip. `null` for a folder source |
 | `tables[].parquet_bytes` | Size of the written Parquet file |
+| `tables[].lines` | `exact` when each row's source line (gtfs-validator's `csvRowNumber`) was checked, `approximate` when it could not be. Absent for `locations` |
 
 **Version 2 is not a superset of version 1.** In v1 `bytes` meant the Parquet size; in v2
 it means the source size and the converted size is `parquet_bytes`. Check `version`
 before reading either, and do not add fields under an old number.
 
-Each table is then `{base_url}/{file}`, that is `{base_url}/{name}.parquet`.
+Each table is then `{base_url}/{file}`, that is `{base_url}/{name}.parquet`. A table
+whose records do not all sit on one line has an extra `_line` column (BIGINT) with each
+row's source line; it is not a GTFS field, so a reader leaves it out of the columns it
+shows. Without it, a row's line is its position plus two.
 
-Two properties of the Parquet the reader depends on: **every column is text**, and an
+Two properties of the Parquet the reader depends on: **every GTFS column is text**, and an
 **empty CSV field becomes NULL** rather than an empty string. A reader that filters with
 `ILIKE` or `= ''` relies on both.
 
