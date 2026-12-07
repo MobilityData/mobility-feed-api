@@ -301,22 +301,65 @@ class TestStartsOnce(TriggerTestCase):
         self.assertEqual(main.parquet_build_trigger(event), "already started")
         self.enqueue.assert_called_once()
 
-    def test_a_task_tracked_under_another_converter_version_is_not_restarted(self):
+    def track_old_version(self, status, metadata=None, age=timedelta(hours=1)):
         with Database().start_db_session() as session:
             session.add(
                 TaskExecutionLog(
                     task_name="garage",
                     entity_id=self.task_id,
                     run_id="core-1",
-                    status="completed",
+                    status=status,
+                    metadata_=metadata,
+                    triggered_at=_utc_now() - age,
+                    completed_at=(
+                        _utc_now() - age if status in ("completed", "failed") else None
+                    ),
                 )
             )
 
+    def test_a_task_tracked_under_another_converter_version_is_not_restarted(self):
+        for status, metadata, age in (
+            ("completed", None, timedelta(hours=1)),
+            ("failed", {"final": True}, timedelta(hours=1)),
+            ("in_progress", None, timedelta(minutes=5)),
+        ):
+            with self.subTest(status=status):
+                self.tearDown()
+                self.make_dataset()
+                self.track_old_version(status, metadata, age)
+
+                self.assertEqual(
+                    main.parquet_build_trigger(
+                        _event({"user_dataset_id": self.dataset_id})
+                    ),
+                    "already started",
+                )
+                self.enqueue.assert_not_called()
+
+    def test_a_build_stalled_under_another_converter_version_restarts(self):
+        """Otherwise a version bump leaves it stalled for good."""
+        self.track_old_version("in_progress", metadata={"size": "s"})
+
+        self.assertEqual(
+            main.parquet_build_trigger(_event({"user_dataset_id": self.dataset_id})),
+            "restarted",
+        )
+
+        self.assertEqual(self.enqueue.call_args.kwargs["size"], Size.M)
+        self.assertIn(
+            ("garage", main.PARQUET_CONVERTER_VERSION, "triggered", {"size": "m"}),
+            self.rows(),
+        )
+        with Database().start_db_session() as session:
+            attempts = session.query(TaskExecutionAttempt).filter(
+                TaskExecutionAttempt.entity_id == self.task_id,
+                TaskExecutionAttempt.run_id == main.PARQUET_CONVERTER_VERSION,
+            )
+            self.assertEqual([a.failure_kind for a in attempts], ["stalled"])
         self.assertEqual(
             main.parquet_build_trigger(_event({"user_dataset_id": self.dataset_id})),
             "already started",
         )
-        self.enqueue.assert_not_called()
 
     def test_an_upload_and_a_request_at_once_start_one_build(self):
         results = []
@@ -440,8 +483,23 @@ class TestRestartsStalledBuilds(TriggerTestCase):
         self.assertEqual(self.enqueue.call_args.kwargs["size"], Size.M)
         [(_, _, status, metadata)] = self.rows()
         self.assertEqual(status, "triggered")
-        self.assertEqual(metadata, {"size": "s", "restarted_from": "in_progress"})
+        self.assertEqual(metadata, {"size": "m", "restarted_from": "in_progress"})
         self.assertEqual(self.attempts(), [("failed", "stalled")])
+
+    def test_a_restart_escalates_from_the_size_it_last_ran_on(self):
+        """A small archive that keeps stalling must reach the largest worker."""
+        self.track("in_progress", metadata={"phase": "convert", "size": "m"})
+
+        self.assertEqual(self.request(), "restarted")
+
+        self.assertEqual(self.enqueue.call_args.kwargs["size"], Size.L)
+
+    def test_a_lost_escalation_restarts_on_the_size_it_was_sent_to(self):
+        self.track("failed", metadata={"final": False, "size": "m"})
+
+        self.assertEqual(self.request(), "restarted")
+
+        self.assertEqual(self.enqueue.call_args.kwargs["size"], Size.M)
 
     def test_a_build_that_was_never_dispatched_restarts(self):
         self.track("triggered")
@@ -580,7 +638,7 @@ class TestCatalogDatasets(unittest.TestCase):
                 synchronize_session=False
             )
 
-    def track(self, status, metadata=None, triggered_at=None):
+    def track(self, status, metadata=None, triggered_at=None, completed_at=None):
         with Database().start_db_session() as session:
             session.add(
                 TaskExecutionLog(
@@ -590,8 +648,37 @@ class TestCatalogDatasets(unittest.TestCase):
                     status=status,
                     metadata_=metadata,
                     triggered_at=triggered_at or _utc_now(),
+                    completed_at=completed_at,
                 )
             )
+
+    def row(self):
+        with Database().start_db_session() as session:
+            row = (
+                session.query(TaskExecutionLog)
+                .filter(TaskExecutionLog.entity_id == self.dataset_stable_id)
+                .one()
+            )
+            session.expunge(row)
+            return row
+
+    def race(self):
+        results = []
+        barrier = threading.Barrier(2)
+
+        def handle():
+            try:
+                barrier.wait(timeout=10)
+                results.append(self.trigger())
+            except Exception as error:  # pragma: no cover - surfaced via the assert
+                results.append(error)
+
+        threads = [threading.Thread(target=handle) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+        return sorted(results, key=str)
 
     def status(self):
         with Database().start_db_session() as session:
@@ -647,6 +734,36 @@ class TestCatalogDatasets(unittest.TestCase):
 
         self.assertEqual(self.trigger(), "started")
         self.assertEqual(self.status(), ["triggered"])
+
+    def test_a_rebuild_restarts_the_row_clock(self):
+        """Otherwise the rebuild still reads as stalled, and is queued again."""
+        long_ago = _utc_now() - timedelta(days=3)
+        expires = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+        self.track(
+            "completed",
+            {"expires_at": expires},
+            triggered_at=long_ago,
+            completed_at=long_ago,
+        )
+
+        self.assertEqual(self.trigger(), "started")
+
+        row = self.row()
+        self.assertEqual(row.status, "triggered")
+        self.assertIsNone(row.completed_at)
+        self.assertGreater(row.triggered_at, long_ago)
+        self.assertEqual(self.trigger(), "already started")
+        self.enqueue.assert_called_once()
+
+    def test_two_requests_for_an_unconverted_dataset_queue_one_build(self):
+        self.assertEqual(self.race(), ["already started", "started"])
+        self.enqueue.assert_called_once()
+
+    def test_two_requests_for_a_failed_build_queue_one_build(self):
+        self.track("failed", completed_at=_utc_now() - timedelta(hours=2))
+
+        self.assertEqual(self.race(), ["already started", "started"])
+        self.enqueue.assert_called_once()
 
     def test_an_unknown_dataset_is_ignored(self):
         self.assertEqual(self.trigger("no-such-dataset"), "ignored")

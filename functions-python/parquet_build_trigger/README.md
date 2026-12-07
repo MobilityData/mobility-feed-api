@@ -20,7 +20,8 @@ For each user dataset request it:
 
 1. Loads the dataset and its newest `garage` task from the users database. Unknown,
    expired or another user's datasets are ignored.
-2. Stops if the task already has a tracking row, under any converter version.
+2. Stops if the task already has a tracking row, under any converter version, unless
+   that build has stalled.
 3. Reads the largest uncompressed file from the zip's central directory, without
    downloading the zip, and picks the worker size with the builder's routing table.
 4. Records the task as `triggered` with `TaskExecutionTracker.try_trigger`, queues the
@@ -29,7 +30,9 @@ For each user dataset request it:
 
 A build whose tracking row has not changed for 45 minutes has stalled: its worker died
 without recording anything, or its queued task was lost. The next request restarts it,
-one size up if it died while running, and records the stall as a failed attempt. Once
+one size up from the size it last ran on if it died while running, and records the stall
+as a failed attempt. A build that stalled under an older converter version is restarted
+under the current one. Once
 the build's attempts are spent it is failed for good. The Garage API asks again for a
 stalled dataset while the user has it open, at most once every two minutes per API
 instance.
@@ -40,7 +43,8 @@ Pub/Sub redelivers the message.
 For a catalog request it does what `POST /v1/operations/gtfs_datasets/{id}/parquet` does,
 with the same sizing (`helpers/parquet_requests.py`): it stops if the dataset is converted
 and not expired, or a build is running and not stalled; otherwise it records the dataset
-as `triggered`, commits, and queues the build. If queuing fails, the dataset is marked
+as `triggered`, commits, and queues the build. The check and the record hold the row's
+lock, so of two requests at once only one queues a build. If queuing fails, the dataset is marked
 `failed` and the message is redelivered.
 
 # GCP environment variables

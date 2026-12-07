@@ -135,7 +135,9 @@ What differs from a catalog build:
 - **Failures:** a build that runs out of memory or disk is re-queued one size up, as a
   catalog build is, but without recording a feed override. Any other failure, the
   largest worker failing, or a deleted task, is final: `metadata.final` is set and the
-  user sees `failed`. Files written for a task deleted while it ran are removed.
+  user sees `failed`, and a late duplicate delivery cannot claim it again. Files
+  written for a task deleted while it ran are removed: the builder locks the task row
+  before recording its files, as the API's delete does before removing them.
 
 Both buckets are reached as the user data service account (`USER_DATA_SERVICE_ACCOUNT`),
 which this function's service account may impersonate.

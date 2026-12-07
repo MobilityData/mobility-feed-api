@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from garage.impl.garage_api_impl import TASK_KIND_GARAGE
 from main import app
@@ -457,6 +457,29 @@ class TestDelete:
             assert session.get(UserDataset, kept_dataset_id) is not None
             assert session.get(UserTask, kept_task_id) is not None
         assert client.get(f"/v1/garage/datasets/{dataset_id}", headers=_headers(user_id)).status_code == 404
+
+    def test_the_tasks_are_locked_while_their_files_are_deleted(self, db, make_user, storage):
+        """A worker locks its task before recording its files, so it cannot record any mid-delete."""
+        delete_task_files, _ = storage
+        user_id = make_user()
+        dataset_id, task_id = _add_dataset(db, user_id)
+        locked = []
+
+        def try_lock(*_):
+            with db.start_db_session() as other:
+                try:
+                    other.query(UserTask.id).filter(UserTask.id == task_id).with_for_update(nowait=True).one()
+                    locked.append(False)
+                except OperationalError:
+                    locked.append(True)
+            return 1
+
+        delete_task_files.side_effect = try_lock
+
+        response = client.delete(f"/v1/garage/datasets/{dataset_id}", headers=_headers(user_id))
+
+        assert response.status_code == 204
+        assert locked == [True]
 
     def test_storage_failure_keeps_the_rows_so_the_delete_can_be_retried(self, db, make_user, storage):
         delete_task_files, _ = storage

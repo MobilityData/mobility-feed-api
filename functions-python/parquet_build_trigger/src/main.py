@@ -200,12 +200,18 @@ def start_user_dataset_conversion(
     db_session.commit()
 
     row = tracker.get_entity(task_id)
-    if row is None and _tracked_under_another_version(db_session, task_id):
+    previous = (
+        _latest_under_another_version(db_session, task_id) if row is None else None
+    )
+    if previous is not None and not _is_stalled(db_session, previous.id):
+        logging.info("User task %s was started by another converter", task_id)
         return "already started"
     row_id = row.id if row is not None else None
     stalled = row is not None and _is_stalled(db_session, row_id)
-    stalled_status = row.status if row is not None else None
-    stalled_since = _aware(row.triggered_at) if row is not None else None
+    last = row if row is not None else previous
+    last_status = last.status if last is not None else None
+    last_since = _aware(last.triggered_at) if last is not None else None
+    dispatched = _dispatched_size(last)
     # Nothing is held while the upload is read.
     db_session.rollback()
     if row is not None and not stalled:
@@ -219,21 +225,25 @@ def start_user_dataset_conversion(
         logging.info("Dataset %s has not been uploaded yet", request.dataset_id)
         return "not uploaded"
     size = choose_size(measure, SIZE_TIERS)
+    if last is not None:
+        size = _restart_size(size, dispatched, last_status)
 
     if row is None:
         if not tracker.try_trigger(task_id, metadata={"size": size.value}):
             logging.info("User task %s was started by a concurrent request", task_id)
             return "already started"
         outcome = "started"
+        if previous is not None:
+            # The older converter's build stalled. Counted under this version, so a
+            # build that keeps stalling still runs out of attempts.
+            _record_stall(tracker, task_id, last_status, last_since)
+            outcome = "restarted"
     else:
         outcome = _restart_stalled(
-            tracker, db_session, row_id, task_id, size, stalled_status, stalled_since
+            tracker, db_session, row_id, task_id, size, last_status, last_since
         )
         if outcome != "restarted":
             return outcome
-        if stalled_status == STATUS_IN_PROGRESS:
-            # Killed while running, most likely for want of memory or disk.
-            size = _one_size_up(size)
 
     # Queued before the commit: if queuing fails the claim is rolled back, so the
     # redelivered message, or the next request, can start it.
@@ -279,26 +289,31 @@ def start_catalog_dataset_conversion(
     )
     tracker.start_run(params={"converter_version": PARQUET_CONVERTER_VERSION})
     db_session.commit()
+    sizing = enqueue_sizing(size_for(db_session, feed, dataset))
 
-    row = tracker.get_entity(dataset_stable_id)
-    if row is not None:
+    # Locked from the check to the commit, so of two requests at once the second
+    # reads the first's `triggered` and queues nothing.
+    started = {"phase": "start", "done": 0, "total": 0, "detail": ""}
+    row = tracker.get_entity(dataset_stable_id, for_update=True)
+    if row is None:
+        if not tracker.try_trigger(dataset_stable_id, metadata=started):
+            db_session.rollback()
+            logging.info("Dataset %s is already being converted", dataset_stable_id)
+            return "already started"
+    else:
         if row.status == STATUS_COMPLETED and not is_expired(row.metadata_ or {}):
+            db_session.rollback()
             logging.info("Dataset %s is already converted", dataset_stable_id)
             return "already converted"
         if row.status in (STATUS_TRIGGERED, STATUS_IN_PROGRESS) and not _is_stalled(
             db_session, row.id
         ):
+            db_session.rollback()
             logging.info("Dataset %s is already being converted", dataset_stable_id)
             return "already started"
-
-    sizing = enqueue_sizing(size_for(db_session, feed, dataset))
+        tracker.mark_triggered(dataset_stable_id, metadata=started)
     # Committed before the queueing, as the Operations API does: the builder can be
-    # dispatched before this returns, and an unconditional upsert written after it
-    # could move its row from `in_progress` back to `triggered`.
-    tracker.mark_triggered(
-        dataset_stable_id,
-        metadata={"phase": "start", "done": 0, "total": 0, "detail": ""},
-    )
+    # dispatched before this returns, and its claim must find the row `triggered`.
     db_session.commit()
     try:
         create_http_parquet_builder_task(
@@ -386,13 +401,7 @@ def _restart_stalled(
     if changed is None:
         db_session.rollback()
         return "already started"
-    tracker.record_attempt(
-        task_id,
-        status=STATUS_FAILED,
-        started_at=stalled_since or datetime.now(timezone.utc),
-        failure_kind=STALLED,
-        error=RuntimeError(f"Stalled while {stalled_status}"),
-    )
+    _record_stall(tracker, task_id, stalled_status, stalled_since)
     if give_up:
         db_session.commit()
         logging.warning("User task %s stalled too many times; failed for good", task_id)
@@ -401,6 +410,16 @@ def _restart_stalled(
         "User task %s stalled while %s; restarting", task_id, stalled_status
     )
     return "restarted"
+
+
+def _record_stall(tracker, task_id: str, stalled_status, stalled_since) -> None:
+    tracker.record_attempt(
+        task_id,
+        status=STATUS_FAILED,
+        started_at=stalled_since or datetime.now(timezone.utc),
+        failure_kind=STALLED,
+        error=RuntimeError(f"Stalled while {stalled_status}"),
+    )
 
 
 def _aware(value: Optional[datetime]) -> Optional[datetime]:
@@ -413,6 +432,29 @@ def _aware(value: Optional[datetime]) -> Optional[datetime]:
 def _one_size_up(size: Size) -> Size:
     ladder = [tier.size for tier in SIZE_TIERS]
     return ladder[min(ladder.index(size) + 1, len(ladder) - 1)]
+
+
+def _dispatched_size(row) -> Optional[Size]:
+    """The size of the worker the row's build was last sent to, or None if unrecorded.
+
+    Recorded by the trigger, by the worker's heartbeats, and by a worker that escalates.
+    """
+    if row is None:
+        return None
+    return Size.parse((row.metadata_ or {}).get("size"))
+
+
+def _restart_size(measured: Size, dispatched: Optional[Size], stalled_status) -> Size:
+    """The size to restart a stalled build on.
+
+    Escalated from the size it last ran on, not re-measured from the archive: that
+    would send every restart back to the same rung and never reach the largest.
+    """
+    size = dispatched or measured
+    if stalled_status == STATUS_IN_PROGRESS:
+        # Killed while running, most likely for want of memory or disk.
+        return _one_size_up(size)
+    return size
 
 
 def _garage_task(request: UserDatasetRequest) -> Optional[tuple[str, str]]:
@@ -451,21 +493,24 @@ def _garage_task(request: UserDatasetRequest) -> Optional[tuple[str, str]]:
         return dataset.user_id, task_id
 
 
-def _tracked_under_another_version(db_session: Session, task_id: str) -> bool:
-    """Whether the task has a tracking row under another converter version.
+def _latest_under_another_version(
+    db_session: Session, task_id: str
+) -> Optional[TaskExecutionLog]:
+    """The task's newest tracking row under another converter version, if any.
 
     A new converter version must not start finished conversions again: the API reads
-    the newest row whatever its version, and rebuilding is not asked for here.
+    the newest row whatever its version, and rebuilding is not asked for here. A build
+    that stalled under the old version is restarted under this one.
     """
     return (
-        db_session.query(TaskExecutionLog.id)
+        db_session.query(TaskExecutionLog)
         .filter(
             TaskExecutionLog.task_name == USER_TASK_NAME,
             TaskExecutionLog.entity_id == task_id,
             TaskExecutionLog.run_id != PARQUET_CONVERTER_VERSION,
         )
+        .order_by(TaskExecutionLog.id.desc())
         .first()
-        is not None
     )
 
 

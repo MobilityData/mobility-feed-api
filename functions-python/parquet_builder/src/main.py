@@ -108,7 +108,10 @@ from shared.helpers.sizing import (
     size_override,
     tier_for,
 )
-from shared.helpers.task_execution.task_execution_tracker import TaskExecutionTracker
+from shared.helpers.task_execution.task_execution_tracker import (
+    STATUS_FAILED,
+    TaskExecutionTracker,
+)
 from shared.helpers.utils import (
     create_http_parquet_builder_task,
     create_http_parquet_builder_user_task,
@@ -699,15 +702,18 @@ def build_parquet(
 
 
 def _progress_reporter(
-    tracker, entity_id: str, db_session, logger
+    tracker, entity_id: str, db_session, logger, recorded: Optional[dict] = None
 ) -> ThrottledProgress:
-    """Progress that is written to the entity's tracking row, starting now."""
+    """Progress that is written to the entity's tracking row, starting now.
+
+    `recorded` is written with every reading, which replaces the row's metadata.
+    """
 
     def publish(state: dict) -> None:
         # Renews the claim as well as recording the reading, so a long build holds its
         # lock by reporting rather than by a separate keepalive.
         try:
-            tracker.heartbeat(entity_id, metadata=state)
+            tracker.heartbeat(entity_id, metadata={**(recorded or {}), **state})
             db_session.commit()
         except Exception:
             # The caller logs and carries on, so leave the session usable.
@@ -739,10 +745,23 @@ def _user_task_source(user_task_id: str) -> Optional[tuple[str, str]]:
 def _record_task_files(user_task_id: str, bucket_name: str, prefix: str, written: dict):
     """Replace the task's recorded output files with what this run wrote.
 
-    The API returns these rows' URLs, so it never has to list the bucket. Fails if the
-    task was deleted while it ran.
+    The API returns these rows' URLs, so it never has to list the bucket. Raises
+    UserTaskGone if the task was deleted while it ran.
+
+    The task row is locked first, as the API's delete locks it before removing the
+    task's files: either the delete waits for this, and then removes every file this
+    run wrote, or this waits for the delete, finds the task gone, and the caller
+    removes the files written since.
     """
     with UsersDatabase().start_db_session() as session:
+        locked = (
+            session.query(UserTask.id)
+            .filter(UserTask.id == user_task_id)
+            .with_for_update()
+            .one_or_none()
+        )
+        if locked is None:
+            raise UserTaskGone(f"User task {user_task_id} no longer exists")
         session.query(UserTaskFile).filter(UserTaskFile.task_id == user_task_id).delete(
             synchronize_session=False
         )
@@ -786,20 +805,19 @@ def build_user_task(
     tracker.start_run(params={"converter_version": PARQUET_CONVERTER_VERSION})
     db_session.commit()
 
-    # A late duplicate of a task that already failed for good must not run it again: the
-    # claim is granted on any failed row, and the user has been told it failed.
-    existing = tracker.get_entity(user_task_id)
-    if (
-        existing is not None
-        and existing.status == "failed"
-        and (existing.metadata_ or {}).get(FINAL_FAILURE_KEY) is True
+    # A late duplicate of a task that already failed for good must not run it again:
+    # the user has been told it failed.
+    if not tracker.try_acquire(
+        user_task_id,
+        execution_ref=os.getenv("K_REVISION"),
+        final_failure_key=FINAL_FAILURE_KEY,
     ):
-        logger.info("User task %s has already failed for good", user_task_id)
-        return {"status": "skipped", "reason": "failed", "user_task": user_task_id}
-
-    if not tracker.try_acquire(user_task_id, execution_ref=os.getenv("K_REVISION")):
-        logger.info("User task %s is already being built elsewhere", user_task_id)
         db_session.commit()
+        existing = tracker.get_entity(user_task_id)
+        if existing is not None and existing.status == STATUS_FAILED:
+            logger.info("User task %s has already failed for good", user_task_id)
+            return {"status": "skipped", "reason": "failed", "user_task": user_task_id}
+        logger.info("User task %s is already being built elsewhere", user_task_id)
         return {
             "status": "skipped",
             "reason": "already in progress",
@@ -809,7 +827,14 @@ def build_user_task(
     sampler = MemorySampler().start()
     logger.info("Worker %s has %s", variant.value if variant else "unknown", _budget())
     db_session.commit()
-    progress = _progress_reporter(tracker, user_task_id, db_session, logger)
+    # The trigger restarts a stalled build one size up from the size recorded here.
+    progress = _progress_reporter(
+        tracker,
+        user_task_id,
+        db_session,
+        logger,
+        recorded={"size": variant.value} if variant else None,
+    )
 
     source = None
     try:
@@ -926,11 +951,15 @@ def _fail_user_task(
         db_session.rollback()
 
     def record(final: bool) -> bool:
+        metadata = {FINAL_FAILURE_KEY: final}
+        if not final:
+            # Read by the trigger if the re-queued build is lost and stalls.
+            metadata["size"] = target.value
         try:
             tracker.mark_failed(
                 user_task_id,
                 error_message=str(error),
-                metadata={FINAL_FAILURE_KEY: final},
+                metadata=metadata,
             )
             db_session.commit()
             return True

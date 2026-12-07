@@ -398,6 +398,7 @@ class TestAggregateMetadata(unittest.TestCase):
 import threading  # noqa: E402
 
 import sqlalchemy  # noqa: E402
+from sqlalchemy import text  # noqa: E402
 from sqlalchemy.orm import sessionmaker  # noqa: E402
 
 from task_execution.task_execution_tracker import DEFAULT_LEASE_SECONDS  # noqa: E402
@@ -497,6 +498,31 @@ class TestTryAcquire(_ClaimTestCase):
         self.assertIsNone(
             self._row().error_message, "a retry starts without the old error"
         )
+
+    def test_reclaims_a_failed_entity_marked_final_unless_told_not_to(self):
+        """Other callers retry every failure; the Garage builder must not."""
+        self.tracker.try_acquire(self.entity)
+        self.tracker.mark_failed(self.entity, metadata={"final": True})
+        self.session.commit()
+
+        self.assertFalse(
+            self.tracker.try_acquire(self.entity, final_failure_key="final")
+        )
+        self.session.commit()
+        self.assertEqual(self._row().status, STATUS_FAILED)
+        self.assertTrue(self.tracker.try_acquire(self.entity))
+
+    def test_a_retryable_failure_is_claimed_with_the_final_failure_key(self):
+        for metadata in ({"final": False}, None, {"phase": "convert"}):
+            with self.subTest(metadata=metadata):
+                self.tracker.try_acquire(self.entity)
+                self.tracker.mark_failed(self.entity, metadata=metadata)
+                self.session.commit()
+
+                self.assertTrue(
+                    self.tracker.try_acquire(self.entity, final_failure_key="final")
+                )
+                self.session.commit()
 
     def test_never_reclaims_a_completed_entity(self):
         self.tracker.try_acquire(self.entity)
@@ -648,3 +674,45 @@ class TestTryTrigger(_ClaimTestCase):
         row = self._row()
         self.assertEqual(row.status, STATUS_FAILED)
         self.assertEqual(row.metadata_, {"final": True})
+
+
+class TestMarkTriggeredAgain(_ClaimTestCase):
+    def test_a_re_trigger_restarts_the_row_clock(self):
+        """A finished row re-triggered must not still read as finished long ago."""
+        self.tracker.try_acquire(self.entity)
+        self.tracker.mark_failed(self.entity, error_message="boom")
+        self.session.commit()
+        self._set_status(
+            STATUS_FAILED, triggered_at=datetime.now(timezone.utc) - timedelta(days=2)
+        )
+
+        self.tracker.mark_triggered(self.entity, metadata={"phase": "start"})
+        self.session.commit()
+
+        row = self._row()
+        self.assertEqual(row.status, STATUS_TRIGGERED)
+        self.assertIsNone(row.completed_at)
+        self.assertIsNone(row.error_message)
+        age = datetime.now(timezone.utc).replace(tzinfo=None) - row.triggered_at
+        self.assertLess(abs(age), timedelta(minutes=5))
+
+
+class TestGetEntityForUpdate(_ClaimTestCase):
+    def test_a_locked_row_holds_off_a_second_locker_until_commit(self):
+        self.tracker.mark_triggered(self.entity)
+        self.session.commit()
+        self.assertIsNotNone(self.tracker.get_entity(self.entity, for_update=True))
+
+        other = self.Session()
+        try:
+            other.execute(text("SET LOCAL lock_timeout = '200ms'"))
+            with self.assertRaises(Exception):
+                self._tracker(other).get_entity(self.entity, for_update=True)
+            other.rollback()
+            self.session.commit()
+            self.assertIsNotNone(
+                self._tracker(other).get_entity(self.entity, for_update=True)
+            )
+            other.commit()
+        finally:
+            other.close()

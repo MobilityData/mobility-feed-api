@@ -219,7 +219,8 @@ class TaskExecutionTracker:
         """
         Insert a task_execution_log row with status=triggered.
         Idempotent: if a row already exists for this (task_name, entity_id, run_id),
-        it updates execution_ref and metadata.
+        it updates execution_ref and metadata, and restarts the row's clock: an earlier
+        run's completed_at or error would otherwise still describe it.
         """
         task_run_id = self._resolve_task_run_id()
         stmt = (
@@ -239,6 +240,9 @@ class TaskExecutionTracker:
                     "execution_ref": execution_ref,
                     "metadata": metadata,
                     "status": STATUS_TRIGGERED,
+                    "error_message": None,
+                    "triggered_at": func.now(),
+                    "completed_at": None,
                 },
             )
         )
@@ -335,6 +339,7 @@ class TaskExecutionTracker:
         entity_id: Optional[str],
         execution_ref: Optional[str] = None,
         lease_seconds: int = DEFAULT_LEASE_SECONDS,
+        final_failure_key: Optional[str] = None,
     ) -> bool:
         """Atomically claim this entity for work. True iff this caller now owns it.
 
@@ -352,11 +357,18 @@ class TaskExecutionTracker:
         (enqueued, not yet started), previously `failed`, or is `in_progress` with an
         expired lease. A `completed` entity is never reclaimed — call
         `release_for_retry` first to redo finished work.
+
+        With `final_failure_key`, a `failed` row whose metadata sets that key to true is
+        not claimed either: the failure was final, and a late duplicate must not undo it.
         """
         task_run_id = self._resolve_task_run_id()
         expired = TaskExecutionLog.triggered_at < func.now() - text(
             "make_interval(secs => :lease_seconds)"
         ).bindparams(lease_seconds=lease_seconds)
+        failed = TaskExecutionLog.status == STATUS_FAILED
+        if final_failure_key is not None:
+            final = TaskExecutionLog.metadata_[final_failure_key].as_boolean()
+            failed = and_(failed, func.coalesce(final, False).is_(False))
 
         stmt = (
             insert(TaskExecutionLog)
@@ -382,7 +394,8 @@ class TaskExecutionTracker:
                 # Against the existing row, never the proposed one: this is what makes
                 # the statement a lock rather than an upsert.
                 where=or_(
-                    TaskExecutionLog.status.in_([STATUS_TRIGGERED, STATUS_FAILED]),
+                    TaskExecutionLog.status == STATUS_TRIGGERED,
+                    failed,
                     and_(
                         TaskExecutionLog.status == STATUS_IN_PROGRESS,
                         expired,
@@ -534,14 +547,22 @@ class TaskExecutionTracker:
             return query.filter(TaskExecutionAttempt.entity_id.is_(None))
         return query.filter(TaskExecutionAttempt.entity_id == entity_id)
 
-    def get_entity(self, entity_id: Optional[str]) -> Optional[TaskExecutionLog]:
+    def get_entity(
+        self, entity_id: Optional[str], for_update: bool = False
+    ) -> Optional[TaskExecutionLog]:
         """The tracking row for one entity, or None when it is untracked.
 
         `is_handled` reduces the same row to a yes/no for dispatch. Read the row itself
         when the states have to be told apart - reporting `preparing` separately from
         `ready` and `failed`, for instance.
+
+        `for_update` locks the row until the transaction ends, so a caller can decide
+        from its state and write it without a concurrent caller deciding the same.
         """
-        return self._entity_query(entity_id).one_or_none()
+        query = self._entity_query(entity_id)
+        if for_update:
+            query = query.with_for_update()
+        return query.one_or_none()
 
     def _entity_query(self, entity_id: Optional[str]):
         query = self.db_session.query(TaskExecutionLog).filter(

@@ -20,6 +20,7 @@ really converted, as in test_main.
 """
 
 import os
+import threading
 import unittest
 import uuid
 from datetime import datetime, timezone
@@ -172,14 +173,28 @@ class TestSuccessfulUserTask(UserTaskTestCase):
 
     def test_a_task_that_failed_for_good_is_not_run_again(self):
         """A late duplicate of its task must not turn a failure the user saw back into running."""
+        self.tracker.try_acquire.return_value = False
         self.tracker.get_entity.return_value = MagicMock(
             status="failed", metadata_={"final": True}
         )
 
         result = self.build()
 
-        self.assertEqual(result["status"], "skipped")
-        self.tracker.try_acquire.assert_not_called()
+        self.assertEqual((result["status"], result["reason"]), ("skipped", "failed"))
+        self.assertEqual(
+            self.tracker.try_acquire.call_args.kwargs["final_failure_key"], "final"
+        )
+        self.assertEqual(self.outputs.store.uploaded, {})
+
+    def test_heartbeats_record_the_worker_size(self):
+        """The trigger restarts a stalled build one size up from this."""
+        self.build(service="parquet-builder-m-dev")
+
+        sizes = {
+            c.kwargs["metadata"].get("size")
+            for c in self.tracker.heartbeat.call_args_list
+        }
+        self.assertEqual(sizes, {"m"})
 
     def test_a_refused_claim_does_nothing(self):
         self.tracker.try_acquire.return_value = False
@@ -218,7 +233,7 @@ class TestFailedUserTask(UserTaskTestCase):
 
         self.fail_with(MemoryError())
 
-        self.assertEqual(self.failure_metadata(), [{"final": False}])
+        self.assertEqual(self.failure_metadata(), [{"final": False, "size": "m"}])
         self.enqueue.assert_called_once()
         attempt = self.tracker.record_attempt.call_args.kwargs
         self.assertEqual(attempt["escalated_to"], "m")
@@ -238,7 +253,10 @@ class TestFailedUserTask(UserTaskTestCase):
 
         self.fail_with(MemoryError())
 
-        self.assertEqual(self.failure_metadata(), [{"final": False}, {"final": True}])
+        self.assertEqual(
+            self.failure_metadata(),
+            [{"final": False, "size": "m"}, {"final": True}],
+        )
 
     def test_the_output_of_a_task_deleted_while_it_ran_is_removed(self):
         self.source.side_effect = [(USER, DATASET), None]
@@ -384,7 +402,35 @@ class TestUsersDatabase(unittest.TestCase):
         )
 
     def test_recording_files_of_a_deleted_task_fails(self):
-        from sqlalchemy.exc import IntegrityError
-
-        with self.assertRaises(IntegrityError):
+        with self.assertRaises(main.UserTaskGone):
             main._record_task_files(str(uuid.uuid4()), OUTPUTS, "p/", {"p/a": 1})
+
+    def test_recording_waits_for_a_delete_under_way_and_finds_the_task_gone(self):
+        """The API's delete locks the task before removing its files."""
+        results = []
+        prefix = task_files_prefix(self.user_id, self.task_id)
+
+        def record():
+            try:
+                main._record_task_files(
+                    self.task_id, OUTPUTS, prefix, {f"{prefix}a": 1}
+                )
+                results.append("recorded")
+            except Exception as error:
+                results.append(error)
+
+        with self.db.start_db_session() as session:
+            session.query(main.UserTask).filter(
+                main.UserTask.id == self.task_id
+            ).with_for_update().one()
+            thread = threading.Thread(target=record)
+            thread.start()
+            thread.join(timeout=1)
+            self.assertTrue(thread.is_alive(), "recording must wait for the delete")
+            session.query(main.UserTask).filter(
+                main.UserTask.id == self.task_id
+            ).delete(synchronize_session=False)
+        thread.join(timeout=10)
+
+        self.assertEqual(len(results), 1, results)
+        self.assertIsInstance(results[0], main.UserTaskGone)

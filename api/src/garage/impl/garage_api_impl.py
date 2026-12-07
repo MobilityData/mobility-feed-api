@@ -142,12 +142,16 @@ class GarageApiImpl(BaseGarageApi):
         row = _live_datasets(db_session, user_id).filter(UserDatasetOrm.id == id).one_or_none()
         if row is None:
             raise_http_error(404, user_dataset_not_found)
-        # The tasks that use the dataset go with it: they cannot run again without it.
+        # The tasks that use the dataset go with it: they cannot run again without it. Locked until
+        # the rows are deleted, as a worker locks its task before recording its files: a build that
+        # finishes during the delete either records first, and its files are all deleted here, or
+        # finds the task gone and deletes the files it wrote itself.
         task_ids = [
             task_id
-            for (task_id,) in db_session.query(t_user_task_dataset.c.task_id).filter(
-                t_user_task_dataset.c.dataset_id == row.id
-            )
+            for (task_id,) in db_session.query(UserTaskOrm.id)
+            .join(t_user_task_dataset, t_user_task_dataset.c.task_id == UserTaskOrm.id)
+            .filter(t_user_task_dataset.c.dataset_id == row.id)
+            .with_for_update(of=UserTaskOrm)
         ]
         # Files first: if deleting them fails, the rows stay and the delete can be retried. Deleting the
         # rows first would leave the outputs' public URLs working with nothing left to delete them by.
