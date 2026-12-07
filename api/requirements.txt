@@ -2,10 +2,10 @@ aiofiles==23.1.0
 aniso8601==7.0.0
 async-exit-stack==1.0.1
 async-generator==1.10
-certifi==2026.10.18
+certifi==2026.11.20
 chardet==4.0.0
 click==8.0.2
-dnspython==2.6.1
+dnspython==2.9.2
 email-validator==2.0.0
 fastapi==0.165.0
 # fastapi 0.165 calls opentelemetry._logs.get_logger positionally, which 1.46 made keyword-only.
@@ -27,14 +27,14 @@ orjson==3.11.6
 promise==2.3
 pydantic==2.11.7
 python-dotenv==1.2.2
-python-multipart==0.0.31
+python-multipart==0.0.34
 PyYAML==6.0.1
 requests==2.33.0
 Rx==1.6.1
 six==1.16.0
 starlette==1.10.0
 typing-extensions==4.16.0
-ujson==5.13.0
+ujson==6.1.0
 urllib3==2.8.0
 uvicorn==0.30.1
 uvloop==0.17.0
