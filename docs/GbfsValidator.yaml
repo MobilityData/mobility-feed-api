@@ -2,10 +2,37 @@ openapi: 3.0.0
 info:
   title: GBFS Validator API
   version: "0.1"
+  description: |
+    API for validating [GBFS](https://gbfs.org/) (General Bikeshare Feed Specification) feeds, provided by the
+    [MobilityData](https://mobilitydata.org/). See the
+    [GBFS specification](https://github.com/MobilityData/gbfs) for the rules feeds are checked against.
+  termsOfService: https://mobilitydatabase.org/terms-and-conditions
+  contact:
+    name: MobilityData
+    url: https://mobilitydata.org/
+    email: api@mobilitydata.org
+  license:
+    name: MobilityData License
+    url: https://www.apache.org/licenses/LICENSE-2.0
+servers:
+  - url: https://gbfs.api.mobilitydatabase.org
+    description: Production
+  - url: https://qa.gbfs.api.mobilitydatabase.org
+    description: QA
+  - url: https://dev.gbfs.api.mobilitydatabase.org
+    description: Development
+tags:
+  - name: "validation"
+    description: "Validate GBFS feeds against the GBFS specification"
 paths:
   /validate:
     post:
       summary: Validate GBFS feed
+      description: |
+        Validate a GBFS feed. Provide the URL of the feed's auto-discovery file (`gbfs.json`) and, if the feed
+        requires it, authentication details. Returns the validation result for every file in the feed.
+      tags:
+        - "validation"
       requestBody:
         $ref: '#/components/requestBodies/ValidateRequestBody'
       responses:
