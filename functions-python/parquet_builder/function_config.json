@@ -1,6 +1,6 @@
 {
   "name": "parquet-builder",
-  "description": "The Parquet Builder function renders a GTFS dataset as one Parquet file per table",
+  "description": "The Parquet Builder function renders a GTFS dataset, from the catalog or uploaded to the Garage, as one Parquet file per table",
   "entry_point": "build_parquet_handler",
   "timeout": 1680,
   "memory": "16Gi",
@@ -11,7 +11,8 @@
   "include_api_folders": [
     "database_gen",
     "database",
-    "common"
+    "common",
+    "users_database_gen"
   ],
   "environment_variables": [
     {
@@ -28,11 +29,23 @@
     },
     {
       "key": "PARQUET_DUCKDB_MEMORY_LIMIT"
+    },
+    {
+      "key": "USER_DATASETS_BUCKET_NAME"
+    },
+    {
+      "key": "USER_TASK_OUTPUTS_BUCKET_NAME"
+    },
+    {
+      "key": "USER_DATA_SERVICE_ACCOUNT"
     }
   ],
   "secret_environment_variables": [
     {
       "key": "FEEDS_DATABASE_URL"
+    },
+    {
+      "key": "USERS_DATABASE_URL"
     }
   ],
   "ingress_settings": "ALL",

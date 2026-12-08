@@ -1,3 +1,4 @@
+import logging
 import uuid
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
@@ -5,7 +6,10 @@ from typing import Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
 
 from feeds.impl.error_handling import raise_http_error
+from garage.impl import catalog_parquet, conversion_requests
 from garage_gen.apis.garage_api_base import BaseGarageApi
+from garage_gen.models.gtfs_dataset_parquet import GtfsDatasetParquet
+from garage_gen.models.gtfs_dataset_parquet_status import GtfsDatasetParquetStatus
 from garage_gen.models.signed_upload import SignedUpload
 from garage_gen.models.upload_user_dataset_request import UploadUserDatasetRequest
 from garage_gen.models.upload_user_dataset_response import UploadUserDatasetResponse
@@ -14,6 +18,8 @@ from garage_gen.models.user_dataset_file import UserDatasetFile
 from garage_gen.models.user_dataset_files import UserDatasetFiles
 from garage_gen.models.user_dataset_status import UserDatasetStatus
 from shared.common.error_handling import (
+    gtfs_dataset_not_found,
+    parquet_conversion_not_started,
     request_body_required,
     user_dataset_conversion_failed,
     user_dataset_not_found,
@@ -28,6 +34,7 @@ from shared.common.user_task_state import (
     TRACKER_TRIGGERED,
     TaskState,
 )
+from shared.database.database import with_db_session
 from shared.database.users_database import with_users_db_session
 from shared.users_database_gen.sqlacodegen_models import UserDataset as UserDatasetOrm
 from shared.users_database_gen.sqlacodegen_models import UserTask as UserTaskOrm
@@ -112,11 +119,18 @@ class GarageApiImpl(BaseGarageApi):
 
     @with_users_db_session
     def get_user_dataset(self, id: str, db_session: Session) -> UserDataset:
-        row = _live_datasets(db_session, require_user_id()).filter(UserDatasetOrm.id == id).one_or_none()
+        user_id = require_user_id()
+        row = _live_datasets(db_session, user_id).filter(UserDatasetOrm.id == id).one_or_none()
         if row is None:
             raise_http_error(404, user_dataset_not_found)
         task_id = _garage_task_ids(db_session, [row.id]).get(row.id)
         state = user_task_state.task_states(TASK_KIND_GARAGE, [task_id]).get(task_id) if task_id else None
+        if task_id and (state is None or state.stalled):
+            # Not started as far as the tracker knows, or started and then stalled. If the file is
+            # there, ask for the conversion again: the upload's notification may have been lost, or the
+            # worker may have died without recording it. The web app polls this endpoint, and the
+            # trigger starts or restarts each conversion once, however many requests arrive.
+            conversion_requests.request_conversion(user_id, row.id)
         files = None
         if state is not None and state.status == TRACKER_COMPLETED:
             files = _garage_files(_task_files(db_session, task_id))
@@ -128,12 +142,16 @@ class GarageApiImpl(BaseGarageApi):
         row = _live_datasets(db_session, user_id).filter(UserDatasetOrm.id == id).one_or_none()
         if row is None:
             raise_http_error(404, user_dataset_not_found)
-        # The tasks that use the dataset go with it: they cannot run again without it.
+        # The tasks that use the dataset go with it: they cannot run again without it. Locked until
+        # the rows are deleted, as a worker locks its task before recording its files: a build that
+        # finishes during the delete either records first, and its files are all deleted here, or
+        # finds the task gone and deletes the files it wrote itself.
         task_ids = [
             task_id
-            for (task_id,) in db_session.query(t_user_task_dataset.c.task_id).filter(
-                t_user_task_dataset.c.dataset_id == row.id
-            )
+            for (task_id,) in db_session.query(UserTaskOrm.id)
+            .join(t_user_task_dataset, t_user_task_dataset.c.task_id == UserTaskOrm.id)
+            .filter(t_user_task_dataset.c.dataset_id == row.id)
+            .with_for_update(of=UserTaskOrm)
         ]
         # Files first: if deleting them fails, the rows stay and the delete can be retried. Deleting the
         # rows first would leave the outputs' public URLs working with nothing left to delete them by.
@@ -143,6 +161,28 @@ class GarageApiImpl(BaseGarageApi):
         # Bulk deletes so the database cascades to user_task_dataset and user_task_file.
         db_session.query(UserTaskOrm).filter(UserTaskOrm.id.in_(task_ids)).delete(synchronize_session=False)
         db_session.query(UserDatasetOrm).filter(UserDatasetOrm.id == row.id).delete(synchronize_session=False)
+
+    @with_db_session
+    def get_gtfs_dataset_parquet(self, id: str, db_session: Session) -> GtfsDatasetParquet:
+        if not catalog_parquet.dataset_exists(db_session, id):
+            raise_http_error(404, gtfs_dataset_not_found)
+        return catalog_parquet.parquet_state(db_session, id)
+
+    @with_db_session
+    def convert_gtfs_dataset_to_parquet(self, id: str, db_session: Session) -> GtfsDatasetParquet:
+        if not catalog_parquet.dataset_exists(db_session, id):
+            raise_http_error(404, gtfs_dataset_not_found)
+        state = catalog_parquet.parquet_state(db_session, id)
+        if state.status in (GtfsDatasetParquetStatus.READY, GtfsDatasetParquetStatus.PREPARING):
+            return state
+        # The trigger records the conversion as started within seconds; until then a poll still
+        # reads `absent`, which the web app's viewer shows as preparing once it has asked.
+        try:
+            conversion_requests.request_catalog_conversion(id)
+        except Exception:
+            logging.exception("Could not request the Parquet conversion of %s", id)
+            raise_http_error(503, parquet_conversion_not_started)
+        return catalog_parquet.preparing(id)
 
 
 def _live_datasets(db_session: Session, user_id: str):
@@ -165,7 +205,7 @@ def _garage_task_ids(db_session: Session, dataset_ids: List[str]) -> Dict[str, s
         db_session.query(t_user_task_dataset.c.dataset_id, UserTaskOrm.id)
         .join(UserTaskOrm, UserTaskOrm.id == t_user_task_dataset.c.task_id)
         .filter(t_user_task_dataset.c.dataset_id.in_(dataset_ids), UserTaskOrm.kind == TASK_KIND_GARAGE)
-        .order_by(UserTaskOrm.created_at)
+        .order_by(UserTaskOrm.created_at, UserTaskOrm.id)
         .all()
     )
     return {dataset_id: task_id for dataset_id, task_id in rows}
@@ -216,6 +256,9 @@ def _to_api(row: UserDatasetOrm, state: Optional[TaskState], files: Optional[Use
         status=status,
         phase=state.phase if reporting else None,
         progress=state.progress if reporting else None,
+        done=state.done if reporting else None,
+        total=state.total if reporting else None,
+        detail=state.detail if reporting else None,
         # The tracker's error message is the worker's raw exception, not meant for users.
         error=user_dataset_conversion_failed if status == UserDatasetStatus.FAILED else None,
         size_bytes=row.size_bytes,

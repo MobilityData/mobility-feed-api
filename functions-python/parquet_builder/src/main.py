@@ -15,9 +15,16 @@
 #
 """Render a GTFS dataset as Parquet and publish it.
 
-Invoked by Cloud Tasks with `{feed_stable_id, dataset_stable_id}`. Downloads the
-dataset archive from the datasets bucket, converts every table, and uploads the result
-to `<feed>/<dataset>/parquet/` so a browser can query it in place over range requests.
+Invoked by Cloud Tasks with one of two requests:
+
+  * `{feed_stable_id, dataset_stable_id}`, for a catalog dataset. Reads the dataset
+    from the datasets bucket and publishes the result to `<feed>/<dataset>/parquet/`.
+  * `{user_task_id}`, for a Garage user task. Reads the zip the user uploaded to the
+    private user datasets bucket and writes the result to the task's folder in the user
+    task outputs bucket, then records the files in the users database.
+
+Either way every table is converted, one at a time, so a browser can query the result
+in place over range requests.
 
 Two things about this function are deliberate and easy to undo by accident:
 
@@ -66,9 +73,18 @@ from progress import (
     PHASE_UPLOAD,
     ThrottledProgress,
 )
+from shared.common import user_data_storage
 from shared.common.gcp_memory_utils import limit_gcp_memory
+from shared.common.user_data_paths import task_files_prefix
+from shared.common.user_task_state import FINAL_FAILURE_KEY
 from shared.database.database import with_db_session
+from shared.database.users_database import UsersDatabase
 from shared.database_gen.sqlacodegen_models import Gtfsdataset, TaskExecutionAttempt
+from shared.users_database_gen.sqlacodegen_models import (
+    UserTask,
+    UserTaskFile,
+    t_user_task_dataset,
+)
 from shared.helpers.ephemeral_workdir import EphemeralOrDebugWorkdir
 from shared.helpers.logger import get_logger, init_logger
 from shared.helpers.runtime_metrics import track_metrics
@@ -76,6 +92,7 @@ from shared.helpers.runtime_metrics import MemorySampler
 from shared.helpers.parquet_policy import (
     DOWNSIZE_HEADROOM,
     DOWNSIZE_STREAK,
+    MAX_ATTEMPTS,
     SIZE_CONFIG_NAMESPACE,
     SIZE_TIERS,
 )
@@ -91,17 +108,22 @@ from shared.helpers.sizing import (
     size_override,
     tier_for,
 )
-from shared.helpers.task_execution.task_execution_tracker import TaskExecutionTracker
-from shared.helpers.utils import create_http_parquet_builder_task
+from shared.helpers.task_execution.task_execution_tracker import (
+    STATUS_FAILED,
+    TaskExecutionTracker,
+)
+from shared.helpers.utils import (
+    create_http_parquet_builder_task,
+    create_http_parquet_builder_user_task,
+)
 from shared.helpers.task_execution.task_names import TaskName
 
 init_logger()
 
 TASK_NAME = TaskName.PARQUET_GENERATION.value
+# A Garage conversion is tracked under the user task's kind, which is how the API reads it.
+USER_TASK_NAME = TaskName.GARAGE_CONVERSION.value
 BUILDER_BASE = "parquet-builder"
-# Two escalations is the whole ladder: x -> m -> l. A third attempt would only repeat the
-# largest worker, so the cap is the ladder's length rather than a tuning knob.
-MAX_ATTEMPTS = 3
 PARQUET_PREFIX = "parquet"
 WORKDIR_PREFIX = "parquet_"
 
@@ -435,6 +457,22 @@ def build_parquet_handler(request: flask.Request) -> dict:
     variant_basis = payload.get("variant_basis")
     override = payload.get("override")
 
+    user_task_id = payload.get("user_task_id")
+    if user_task_id is not None:
+        if not isinstance(user_task_id, str) or not user_task_id:
+            return {"status": "error", "error": "user_task_id must be a string."}
+        try:
+            return build_user_task(
+                user_task_id=user_task_id, variant_basis=variant_basis
+            )
+        except Exception as error:
+            # Deliberately a 200: see the module docstring.
+            logging.exception("Failed to build Parquet for user task %s", user_task_id)
+            return {
+                "status": "error",
+                "error": f"Failed to build Parquet for user task {user_task_id}: {error}",
+            }
+
     if not (feed_stable_id and dataset_stable_id):
         return {
             "status": "error",
@@ -531,19 +569,7 @@ def build_parquet(
     # database.
     db_session.commit()
 
-    def publish(state: dict) -> None:
-        # Renews the claim as well as recording the reading, so a long build holds its
-        # lock by reporting rather than by a separate keepalive.
-        try:
-            tracker.heartbeat(dataset_stable_id, metadata=state)
-            db_session.commit()
-        except Exception:
-            # The caller logs and carries on, so leave the session usable.
-            db_session.rollback()
-            raise
-
-    progress = ThrottledProgress(publish=publish, logger=logger)
-    progress.flush(phase=PHASE_START, done=0, total=0, detail="")
+    progress = _progress_reporter(tracker, dataset_stable_id, db_session, logger)
 
     try:
         with EphemeralOrDebugWorkdir(
@@ -568,16 +594,21 @@ def build_parquet(
             # the API can stop advertising the set on the same date.
             expires_at = datetime.now(timezone.utc) + timedelta(days=retention_days)
 
-            tables, base_url = _convert_and_publish(
+            dest_prefix = f"{feed_stable_id}/{dataset_stable_id}/{PARQUET_PREFIX}"
+            tables, _ = _convert_and_publish(
                 bucket=bucket,
-                feed_stable_id=feed_stable_id,
-                dataset_stable_id=dataset_stable_id,
+                dest_prefix=dest_prefix,
+                label=dataset_stable_id,
                 workdir=workdir,
                 plan=plan,
                 progress=progress,
                 logger=logger,
-                expires_at=expires_at,
+                upload=lambda path: _publish(
+                    bucket, dest_prefix, path, logger, expires_at
+                ),
             )
+            public_base = os.getenv("PUBLIC_HOSTED_DATASETS_URL", "").rstrip("/")
+            base_url = f"{public_base}/{dest_prefix}"
 
             progress.flush(phase=PHASE_SUMMARISE, done=0, total=0, detail="")
             metadata = {
@@ -668,6 +699,308 @@ def build_parquet(
             logger.exception("Could not record the attempt for %s", dataset_stable_id)
             db_session.rollback()
         raise
+
+
+def _progress_reporter(
+    tracker, entity_id: str, db_session, logger, recorded: Optional[dict] = None
+) -> ThrottledProgress:
+    """Progress that is written to the entity's tracking row, starting now.
+
+    `recorded` is written with every reading, which replaces the row's metadata.
+    """
+
+    def publish(state: dict) -> None:
+        # Renews the claim as well as recording the reading, so a long build holds its
+        # lock by reporting rather than by a separate keepalive.
+        try:
+            tracker.heartbeat(entity_id, metadata={**(recorded or {}), **state})
+            db_session.commit()
+        except Exception:
+            # The caller logs and carries on, so leave the session usable.
+            db_session.rollback()
+            raise
+
+    progress = ThrottledProgress(publish=publish, logger=logger)
+    progress.flush(phase=PHASE_START, done=0, total=0, detail="")
+    return progress
+
+
+class UserTaskGone(Exception):
+    """The user task, or its dataset, no longer exists: the user deleted it."""
+
+
+def _user_task_source(user_task_id: str) -> Optional[tuple[str, str]]:
+    """The (user id, dataset id) a Garage task converts, or None when the task is gone."""
+    with UsersDatabase().start_db_session() as session:
+        row = (
+            session.query(UserTask.user_id, t_user_task_dataset.c.dataset_id)
+            .join(t_user_task_dataset, t_user_task_dataset.c.task_id == UserTask.id)
+            .filter(UserTask.id == user_task_id, UserTask.kind == USER_TASK_NAME)
+            .order_by(t_user_task_dataset.c.dataset_id)
+            .first()
+        )
+    return (row.user_id, row.dataset_id) if row else None
+
+
+def _record_task_files(user_task_id: str, bucket_name: str, prefix: str, written: dict):
+    """Replace the task's recorded output files with what this run wrote.
+
+    The API returns these rows' URLs, so it never has to list the bucket. Raises
+    UserTaskGone if the task was deleted while it ran.
+
+    The task row is locked first, as the API's delete locks it before removing the
+    task's files: either the delete waits for this, and then removes every file this
+    run wrote, or this waits for the delete, finds the task gone, and the caller
+    removes the files written since.
+    """
+    with UsersDatabase().start_db_session() as session:
+        locked = (
+            session.query(UserTask.id)
+            .filter(UserTask.id == user_task_id)
+            .with_for_update()
+            .one_or_none()
+        )
+        if locked is None:
+            raise UserTaskGone(f"User task {user_task_id} no longer exists")
+        session.query(UserTaskFile).filter(UserTaskFile.task_id == user_task_id).delete(
+            synchronize_session=False
+        )
+        session.add_all(
+            UserTaskFile(
+                task_id=user_task_id,
+                filename=name[len(prefix) :],
+                url=user_data_storage.public_url(bucket_name, name),
+                size_bytes=size,
+            )
+            for name, size in sorted(written.items())
+        )
+
+
+def _upload(bucket, dest_prefix: str, path: Path) -> str:
+    """Store a file as is. The user task outputs bucket is readable by policy, by exact name."""
+    blob = bucket.blob(f"{dest_prefix}/{path.name}")
+    blob.upload_from_filename(str(path))
+    return blob.name
+
+
+@with_db_session
+@track_metrics(metrics=("time", "memory", "cpu"))
+def build_user_task(
+    user_task_id: str, variant_basis: str = None, db_session: Session = None
+) -> dict:
+    """Claim a Garage user task, convert its dataset, and record the files written.
+
+    Tracked as `garage` with entity_id = user_task.id, which is what the Garage API reads
+    the dataset's status from. A failure is final, and shown to the user as failed, unless
+    it is re-queued on a larger worker.
+    """
+    logger = get_logger(build_user_task.__name__, user_task_id)
+    started_at = datetime.now(timezone.utc)
+    variant = _own_variant()
+    tracker = TaskExecutionTracker(
+        task_name=USER_TASK_NAME,
+        run_id=PARQUET_CONVERTER_VERSION,
+        db_session=db_session,
+    )
+    tracker.start_run(params={"converter_version": PARQUET_CONVERTER_VERSION})
+    db_session.commit()
+
+    # A late duplicate of a task that already failed for good must not run it again:
+    # the user has been told it failed.
+    if not tracker.try_acquire(
+        user_task_id,
+        execution_ref=os.getenv("K_REVISION"),
+        final_failure_key=FINAL_FAILURE_KEY,
+    ):
+        db_session.commit()
+        existing = tracker.get_entity(user_task_id)
+        if existing is not None and existing.status == STATUS_FAILED:
+            logger.info("User task %s has already failed for good", user_task_id)
+            return {"status": "skipped", "reason": "failed", "user_task": user_task_id}
+        logger.info("User task %s is already being built elsewhere", user_task_id)
+        return {
+            "status": "skipped",
+            "reason": "already in progress",
+            "user_task": user_task_id,
+        }
+
+    sampler = MemorySampler().start()
+    logger.info("Worker %s has %s", variant.value if variant else "unknown", _budget())
+    db_session.commit()
+    # The trigger restarts a stalled build one size up from the size recorded here.
+    progress = _progress_reporter(
+        tracker,
+        user_task_id,
+        db_session,
+        logger,
+        recorded={"size": variant.value} if variant else None,
+    )
+
+    source = None
+    try:
+        source = _user_task_source(user_task_id)
+        if source is None:
+            raise UserTaskGone(f"User task {user_task_id} no longer exists")
+        user_id, dataset_id = source
+
+        with EphemeralOrDebugWorkdir(
+            owner_prefix=WORKDIR_PREFIX,
+            dir=TMPDIR,
+            prefix=f"user_{user_task_id}_",
+        ) as workdir_name:
+            workdir = Path(workdir_name)
+            plan = _plan_from_archive_blob(
+                user_data_storage.upload_blob(user_id, dataset_id), workdir
+            )
+            bucket = user_data_storage.task_outputs_bucket()
+            prefix = task_files_prefix(user_id, user_task_id)
+            dest_prefix = prefix.rstrip("/")
+            tables, written = _convert_and_publish(
+                bucket=bucket,
+                dest_prefix=dest_prefix,
+                label=f"user task {user_task_id}",
+                workdir=workdir,
+                plan=plan,
+                progress=progress,
+                logger=logger,
+                upload=lambda path: _upload(bucket, dest_prefix, path),
+            )
+
+            progress.flush(phase=PHASE_SUMMARISE, done=0, total=0, detail="")
+            _record_task_files(user_task_id, bucket.name, prefix, written)
+            tracker.mark_completed(
+                user_task_id,
+                metadata={
+                    "phase": PHASE_DONE,
+                    "done": len(tables),
+                    "total": len(tables),
+                    "detail": "",
+                    "tables": [table.as_manifest_entry() for table in tables],
+                },
+            )
+            tracker.record_attempt(
+                user_task_id,
+                status="completed",
+                started_at=started_at,
+                variant=variant.value if variant else None,
+                variant_basis=variant_basis,
+                metrics=sampler.stop(),
+                metadata=_attempt_metadata(tables),
+            )
+            db_session.commit()
+            logger.info(
+                "Built %s Parquet tables for user task %s", len(tables), user_task_id
+            )
+            return {
+                "status": "success",
+                "user_task": user_task_id,
+                "tables": [table.name for table in tables],
+            }
+    except Exception as error:
+        logger.exception("Parquet build failed for user task %s", user_task_id)
+        db_session.rollback()
+        escalated_to = _fail_user_task(
+            tracker, db_session, user_task_id, variant, error, logger
+        )
+        try:
+            tracker.record_attempt(
+                user_task_id,
+                status="failed",
+                started_at=started_at,
+                variant=variant.value if variant else None,
+                variant_basis=variant_basis,
+                escalated_to=escalated_to.value if escalated_to else None,
+                failure_kind=classify_failure(error).value,
+                error=error,
+                metrics=sampler.stop(),
+                metadata=_attempt_metadata(),
+            )
+            db_session.commit()
+        except Exception:
+            logger.exception(
+                "Could not record the attempt for user task %s", user_task_id
+            )
+            db_session.rollback()
+        if source is not None:
+            _remove_orphaned_output(user_task_id, source[0], logger)
+        raise
+
+
+def _fail_user_task(
+    tracker, db_session, user_task_id, variant, error, logger
+) -> Optional[Size]:
+    """Record the failure, then re-queue one rung up when it was for lack of resources.
+
+    The failure is committed before the re-queue: the next worker's claim is only granted
+    on a failed row, so queuing first could have it refused while this one still holds the
+    claim. It is recorded as final unless a re-queue is planned, and made final again if
+    the re-queue fails, so the user is never left waiting on a build that will not run.
+    Returns the size it was re-queued on, or None.
+    """
+    target = None
+    try:
+        if classify_failure(error).is_resource:
+            target = escalate(
+                variant,
+                SIZE_TIERS,
+                attempts=tracker.attempts_since_success(user_task_id),
+                max_attempts=MAX_ATTEMPTS,
+            )
+    except Exception:
+        logger.exception("Could not decide whether to retry user task %s", user_task_id)
+        db_session.rollback()
+
+    def record(final: bool) -> bool:
+        metadata = {FINAL_FAILURE_KEY: final}
+        if not final:
+            # Read by the trigger if the re-queued build is lost and stalls.
+            metadata["size"] = target.value
+        try:
+            tracker.mark_failed(
+                user_task_id,
+                error_message=str(error),
+                metadata=metadata,
+            )
+            db_session.commit()
+            return True
+        except Exception:
+            logger.exception(
+                "Could not record the failure for user task %s; the claim will expire "
+                "with its lease",
+                user_task_id,
+            )
+            db_session.rollback()
+            return False
+
+    if not record(final=target is None) or target is None:
+        return None
+    try:
+        create_http_parquet_builder_user_task(
+            user_task_id, size=target, variant_basis=Basis.AUTO.value
+        )
+        logger.info("Escalating user task %s to %s", user_task_id, target.value)
+        return target
+    except Exception:
+        logger.exception("Could not re-queue user task %s", user_task_id)
+        record(final=True)
+        return None
+
+
+def _remove_orphaned_output(user_task_id: str, user_id: str, logger) -> None:
+    """Delete what a failed build wrote for a task the user deleted while it ran.
+
+    The delete removes the task's files before its rows, so files this build wrote after
+    that would otherwise stay readable by URL until the bucket's lifecycle rule.
+    """
+    try:
+        if _user_task_source(user_task_id) is not None:
+            return
+        removed = user_data_storage.delete_task_files(user_id, user_task_id)
+        logger.info(
+            "Removed %s orphaned object(s) of user task %s", removed, user_task_id
+        )
+    except Exception:
+        logger.exception("Could not clean up the output of user task %s", user_task_id)
 
 
 class SourcePlan:
@@ -815,10 +1148,15 @@ def _plan_from_archive(
     conversion started.
     """
     blob_path = f"{feed_stable_id}/{dataset_stable_id}/{dataset_stable_id}.zip"
-    archive_blob = bucket.blob(blob_path)
+    return _plan_from_archive_blob(bucket.blob(blob_path), workdir)
+
+
+def _plan_from_archive_blob(archive_blob, workdir: Path) -> SourcePlan:
+    """Plan from any archive in a bucket, read in place as `_plan_from_archive` does."""
     if not archive_blob.exists():
+        bucket = getattr(getattr(archive_blob, "bucket", None), "name", None)
         raise FileNotFoundError(
-            f"Dataset archive not found at gs://{bucket.name}/{blob_path}"
+            f"Dataset archive not found at gs://{bucket}/{archive_blob.name}"
         )
 
     archive_blob.reload()
@@ -924,23 +1262,26 @@ def _compressed_sizes_from_blob(archive_blob, logger) -> dict:
 
 def _convert_and_publish(
     bucket,
-    feed_stable_id,
-    dataset_stable_id,
+    dest_prefix: str,
+    label: str,
     workdir,
     plan,
     progress,
     logger,
-    expires_at,
+    upload,
 ):
     """Convert and publish one table at a time, holding no more than one of each.
 
     Each table is fetched, converted, uploaded and deleted before the next begins, so
     peak memory tracks the largest single table rather than the whole feed. The
     manifest still goes up last - it is what tells a reader the set is complete.
+
+    `upload(path)` stores one file under `dest_prefix` in `bucket` and returns its object
+    name. Returns the tables and the size of every object written, by object name.
+    Objects already under `dest_prefix` that this run did not write are deleted.
     """
-    dest_prefix = f"{feed_stable_id}/{dataset_stable_id}/{PARQUET_PREFIX}"
     existing = {blob.name for blob in bucket.list_blobs(prefix=dest_prefix + "/")}
-    written = set()
+    written = {}
 
     out_dir = workdir / PARQUET_PREFIX
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -965,7 +1306,7 @@ def _convert_and_publish(
                 source.unlink(missing_ok=True)
 
             parquet = out_dir / entry.file
-            written.add(_publish(bucket, dest_prefix, parquet, logger, expires_at))
+            written[upload(parquet)] = parquet.stat().st_size
             parquet.unlink(missing_ok=True)
             tables.append(entry)
     finally:
@@ -977,22 +1318,21 @@ def _convert_and_publish(
     tables.sort(key=lambda entry: entry.name)
 
     if not tables:
-        raise ValueError(f"No GTFS tables could be converted for {dataset_stable_id}")
+        raise ValueError(f"No GTFS tables could be converted for {label}")
 
     progress.flush(phase=PHASE_CONVERT, done=len(tables), total=len(tables))
 
     progress(PHASE_UPLOAD, 1, 1, MANIFEST)
     manifest = write_manifest(out_dir, tables, plan.facts)
-    written.add(_publish(bucket, dest_prefix, manifest, logger, expires_at))
+    written[upload(manifest)] = manifest.stat().st_size
     manifest.unlink(missing_ok=True)
     progress.flush(phase=PHASE_UPLOAD, done=1, total=1, detail=MANIFEST)
 
-    for name in sorted(existing - written):
+    for name in sorted(existing - written.keys()):
         bucket.blob(name).delete()
         logger.info("Removed stale object %s", name)
 
-    public_base = os.getenv("PUBLIC_HOSTED_DATASETS_URL", "").rstrip("/")
-    return tables, f"{public_base}/{dest_prefix}"
+    return tables, written
 
 
 def _uniform_access(bucket) -> bool:

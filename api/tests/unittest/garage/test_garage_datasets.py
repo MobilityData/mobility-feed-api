@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from garage.impl.garage_api_impl import TASK_KIND_GARAGE
 from main import app
@@ -237,11 +237,11 @@ class TestList:
         failed, failed_task = _add_dataset(db, user_id, created_at=now)
         retrying, retrying_task = _add_dataset(db, user_id, created_at=now - timedelta(minutes=5))
         track(triggered_task, "triggered")
-        track(running_task, "in_progress", metadata={"phase": "converting(stops.txt)", "done": 2, "total": 5})
+        track(running_task, "in_progress", metadata={"phase": "convert", "done": 2, "total": 5, "detail": "stops"})
         # A finished task keeps its last heartbeat; the API must not show it.
-        track(ready_task, "completed", metadata={"phase": "converting(trips.txt)", "done": 5, "total": 5})
-        track(failed_task, "failed", metadata={"phase": "converting(stops.txt)", "final": True})
-        track(retrying_task, "failed", metadata={"phase": "converting(stops.txt)", "done": 1, "total": 5})
+        track(ready_task, "completed", metadata={"phase": "convert", "done": 5, "total": 5, "detail": "trips"})
+        track(failed_task, "failed", metadata={"phase": "convert", "detail": "stops", "final": True})
+        track(retrying_task, "failed", metadata={"phase": "convert", "done": 1, "total": 5, "detail": "stops"})
 
         response = client.get("/v1/garage/datasets", headers=_headers(user_id))
 
@@ -250,15 +250,30 @@ class TestList:
         assert by_id[triggered]["status"] == "running"
         assert by_id[triggered]["phase"] is None and by_id[triggered]["progress"] is None
         assert by_id[running]["status"] == "running"
-        assert by_id[running]["phase"] == "converting(stops.txt)" and by_id[running]["progress"] == 40
+        assert by_id[running]["phase"] == "convert" and by_id[running]["progress"] == 40
+        assert (by_id[running]["done"], by_id[running]["total"], by_id[running]["detail"]) == (2, 5, "stops")
         assert by_id[ready]["status"] == "ready"
         assert by_id[ready]["phase"] is None and by_id[ready]["progress"] is None
+        assert by_id[ready]["done"] is None and by_id[ready]["total"] is None and by_id[ready]["detail"] is None
         assert by_id[failed]["status"] == "failed"
         assert by_id[failed]["error"] == user_dataset_conversion_failed
         assert by_id[failed]["phase"] is None
         # Not final: waiting for a retry, and its last phase is stale.
         assert by_id[retrying]["status"] == "running" and by_id[retrying]["error"] is None
         assert by_id[retrying]["phase"] is None and by_id[retrying]["progress"] is None
+        assert by_id[retrying]["done"] is None and by_id[retrying]["total"] is None
+        assert by_id[retrying]["detail"] is None
+
+    def test_unreadable_progress_is_left_out(self, db, make_user, track):
+        user_id = make_user()
+        dataset_id, task_id = _add_dataset(db, user_id)
+        track(task_id, "in_progress", metadata={"phase": "convert", "done": "2", "total": -1, "detail": 3})
+
+        dataset = client.get(f"/v1/garage/datasets/{dataset_id}", headers=_headers(user_id)).json()
+
+        assert dataset["phase"] == "convert"
+        assert dataset["done"] is None and dataset["total"] is None and dataset["detail"] is None
+        assert dataset["progress"] is None
 
     def test_unknown_tracker_status_reads_as_running(self, db, make_user, track):
         user_id = make_user()
@@ -306,6 +321,56 @@ class TestSchema:
         with db.start_db_session() as session:
             assert session.get(UserDataset, dataset_id) is None
             assert session.get(UserTask, task_id) is None
+
+
+@pytest.fixture
+def request_conversion():
+    with patch("garage.impl.garage_api_impl.conversion_requests.request_conversion") as request:
+        yield request
+
+
+class TestGetRequestsConversion:
+    def test_a_dataset_waiting_for_its_upload_asks_for_its_conversion(self, db, make_user, request_conversion):
+        user_id = make_user()
+        dataset_id, _ = _add_dataset(db, user_id)
+
+        client.get(f"/v1/garage/datasets/{dataset_id}", headers=_headers(user_id))
+
+        request_conversion.assert_called_once_with(user_id, dataset_id)
+
+    def test_a_stalled_dataset_asks_again(self, db, make_user, track, request_conversion):
+        user_id = make_user()
+        dataset_id, task_id = _add_dataset(db, user_id)
+        track(task_id, "in_progress", triggered_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=1))
+
+        response = client.get(f"/v1/garage/datasets/{dataset_id}", headers=_headers(user_id))
+
+        assert response.json()["status"] == "running"
+        request_conversion.assert_called_once_with(user_id, dataset_id)
+
+    def test_a_final_failure_does_not_ask_again(self, db, make_user, track, request_conversion):
+        user_id = make_user()
+        dataset_id, task_id = _add_dataset(db, user_id)
+        track(
+            task_id,
+            "failed",
+            metadata={"final": True},
+            triggered_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=1),
+        )
+
+        client.get(f"/v1/garage/datasets/{dataset_id}", headers=_headers(user_id))
+
+        request_conversion.assert_not_called()
+
+    def test_a_started_dataset_does_not(self, db, make_user, track, request_conversion):
+        user_id = make_user()
+        dataset_id, task_id = _add_dataset(db, user_id)
+        # The database's clock is UTC.
+        track(task_id, "triggered", triggered_at=datetime.now(timezone.utc).replace(tzinfo=None))
+
+        client.get(f"/v1/garage/datasets/{dataset_id}", headers=_headers(user_id))
+
+        request_conversion.assert_not_called()
 
 
 class TestGet:
@@ -407,6 +472,29 @@ class TestDelete:
             assert session.get(UserDataset, kept_dataset_id) is not None
             assert session.get(UserTask, kept_task_id) is not None
         assert client.get(f"/v1/garage/datasets/{dataset_id}", headers=_headers(user_id)).status_code == 404
+
+    def test_the_tasks_are_locked_while_their_files_are_deleted(self, db, make_user, storage):
+        """A worker locks its task before recording its files, so it cannot record any mid-delete."""
+        delete_task_files, _ = storage
+        user_id = make_user()
+        dataset_id, task_id = _add_dataset(db, user_id)
+        locked = []
+
+        def try_lock(*_):
+            with db.start_db_session() as other:
+                try:
+                    other.query(UserTask.id).filter(UserTask.id == task_id).with_for_update(nowait=True).one()
+                    locked.append(False)
+                except OperationalError:
+                    locked.append(True)
+            return 1
+
+        delete_task_files.side_effect = try_lock
+
+        response = client.delete(f"/v1/garage/datasets/{dataset_id}", headers=_headers(user_id))
+
+        assert response.status_code == 204
+        assert locked == [True]
 
     def test_storage_failure_keeps_the_rows_so_the_delete_can_be_retried(self, db, make_user, storage):
         delete_task_files, _ = storage

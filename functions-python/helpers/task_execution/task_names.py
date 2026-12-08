@@ -31,6 +31,8 @@ class TaskName(StrEnum):
     NOTIFICATIONS_DISPATCH_RUN = "notifications_dispatch_run"
     SEAL_ORCHESTRATOR_RUN = "seal_orchestrator_run"
     SEAL_BACKFILL_RUN = "seal_backfill_run"
+    # Shared with the users database: user_task.kind, which the API reads state by.
+    GARAGE_CONVERSION = "garage"
 
 
 @dataclass(frozen=True)
@@ -77,5 +79,13 @@ TASK_NAME_INFO: dict[TaskName, TaskNameInfo] = {
             "Backfills historical seal of reliability results. One entry per batch."
         ),
         run_id_meaning="Run prefix and start time",
+    ),
+    TaskName.GARAGE_CONVERSION: TaskNameInfo(
+        label="Garage conversion",
+        description=(
+            "Converts the GTFS datasets users upload to the Garage into Parquet files. "
+            "One entry per user task."
+        ),
+        run_id_meaning="Parquet converter version",
     ),
 }

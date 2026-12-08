@@ -16,9 +16,10 @@ import os
 import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Dict
+from typing import Dict, Optional
 
 import google.auth
+from google.api_core.exceptions import NotFound
 from google.auth import impersonated_credentials
 from google.cloud import storage
 
@@ -57,18 +58,33 @@ def _client() -> storage.Client:
     return storage.Client(project=os.getenv("PROJECT_ID"), credentials=_signing_credentials())
 
 
-def _datasets_bucket_name() -> str:
+def datasets_bucket_name() -> str:
     return os.environ["USER_DATASETS_BUCKET_NAME"]
 
 
 def _datasets_bucket() -> storage.Bucket:
     """The private bucket holding uploads."""
-    return _client().bucket(_datasets_bucket_name())
+    return _client().bucket(datasets_bucket_name())
 
 
-def _task_outputs_bucket() -> storage.Bucket:
+def task_outputs_bucket() -> storage.Bucket:
     """The public bucket holding task outputs."""
     return _client().bucket(os.environ["USER_TASK_OUTPUTS_BUCKET_NAME"])
+
+
+def upload_blob(user_id: str, dataset_id: str) -> storage.Blob:
+    """The dataset's uploaded file, for the workers that read it."""
+    return _datasets_bucket().blob(upload_object_name(user_id, dataset_id))
+
+
+def upload_finished_at(user_id: str, dataset_id: str) -> Optional[datetime]:
+    """When the user finished uploading the dataset's file, or None if it is not uploaded."""
+    blob = upload_blob(user_id, dataset_id)
+    try:
+        blob.reload()
+    except NotFound:
+        return None
+    return blob.updated
 
 
 def public_url(bucket_name: str, object_name: str) -> str:
@@ -83,7 +99,7 @@ def is_upload_size_allowed(user_id: str, size_bytes: int) -> bool:
 
 def upload_url(user_id: str, dataset_id: str) -> str:
     """The URL of the dataset's file in the private datasets bucket. Not readable by users."""
-    return public_url(_datasets_bucket_name(), upload_object_name(user_id, dataset_id))
+    return public_url(datasets_bucket_name(), upload_object_name(user_id, dataset_id))
 
 
 def sign_upload(user_id: str, dataset_id: str, size_bytes: int) -> SignedUpload:
@@ -119,7 +135,7 @@ def delete_task_files(user_id: str, task_id: str) -> int:
 
     Deleting the output is the only way to stop its public URLs from working.
     """
-    return _delete_prefix(_task_outputs_bucket(), task_files_prefix(user_id, task_id))
+    return _delete_prefix(task_outputs_bucket(), task_files_prefix(user_id, task_id))
 
 
 def _delete_prefix(bucket: storage.Bucket, prefix: str) -> int:
