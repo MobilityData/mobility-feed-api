@@ -16,6 +16,7 @@
 import ssl
 import unittest
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, urlsplit
 
 import urllib3.exceptions
 
@@ -92,6 +93,21 @@ class TestBuildFeedRequestParams(unittest.TestCase):
             credentials="mysecret",
         )
         self.assertIn("&api_key=mysecret", url)
+
+    @patch("utils._get_http_headers_override", return_value=None)
+    def test_auth_type_1_encodes_reserved_credential_characters(self, _):
+        _, url = build_feed_request_params(
+            "http://example.com/feed.zip?operator=CE",
+            authentication_type="1",
+            api_key_parameter_name="api_key",
+            credentials="secret&admin=true#fragment",
+        )
+
+        parsed_url = urlsplit(url)
+        self.assertEqual(
+            parse_qs(parsed_url.query),
+            {"operator": ["CE"], "api_key": ["secret&admin=true#fragment"]},
+        )
 
     @patch("shared.common.config_reader.get_config_value", return_value=None)
     def test_auth_type_2_injects_credential_as_header(self, _):

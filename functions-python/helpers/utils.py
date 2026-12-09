@@ -236,7 +236,7 @@ def build_feed_request_params(
     # (e.g. http://api.511.org/transit/datafeeds?operator_id=CE)
     if auth_type == 1 and api_key_parameter_name and credentials:
         separator = "&" if "?" in url else "?"
-        url += f"{separator}{api_key_parameter_name}={credentials}"
+        url += f"{separator}{urlencode({api_key_parameter_name: credentials})}"
 
     # authentication_type == 2 -> the credentials are passed in the header
     if auth_type == 2 and api_key_parameter_name and credentials:
