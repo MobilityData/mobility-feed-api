@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<databaseChangeLog
+  xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog
+      http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-4.1.xsd">
+
+  <!-- Feeds publish versions such as 3.1-RC3, longer than VARCHAR(6). Postgres cannot change the type
+  of a column read by a materialized view, so feedsearch and locationfeedcount (which reads feedsearch)
+  are dropped and recreated here. validCheckSum ANY: the view files keep changing, and their own
+  runOnChange changesets in materialized_views.xml rebuild them; this one must not fail on that. -->
+  <changeSet id="fix-gbfs-version-length" author="davidgamez">
+    <validCheckSum>ANY</validCheckSum>
+    <sql>DROP MATERIALIZED VIEW IF EXISTS locationfeedcount;</sql>
+    <sql>DROP MATERIALIZED VIEW IF EXISTS feedsearch;</sql>
+    <sql>ALTER TABLE gbfsversion ALTER COLUMN version TYPE VARCHAR(255);</sql>
+    <sqlFile path="../materialized_views/feed_search.sql" relativeToChangelogFile="true" splitStatements="false" endDelimiter=";"/>
+    <sqlFile path="../materialized_views/location_feed_count.sql" relativeToChangelogFile="true" splitStatements="false" endDelimiter=";"/>
+  </changeSet>
+
+</databaseChangeLog>
