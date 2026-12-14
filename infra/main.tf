@@ -112,6 +112,7 @@ module "functions-python" {
   transitland_api_key = var.transitland_api_key
   operations_oauth2_client_id = var.operations_oauth2_client_id
   validator_endpoint = var.validator_endpoint
+  gbfs_validator_cloud_run_url = var.gbfs_validator_cloud_run_url
   tdg_api_token = var.tdg_api_token
   web_app_revalidate_url = var.web_app_revalidate_url
   web_app_revalidate_secret = var.web_app_revalidate_secret

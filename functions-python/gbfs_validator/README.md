@@ -33,8 +33,8 @@ The message published by the batch function to the Pub/Sub topic follows this fo
 - **`gbfs-validator-batch`**: Triggered per execution ID, when the request is a POST request with a JSON body containing `feed_stable_ids`, it publishes events related to only those feeds. Otherwise, it publishes avents of all feeds to the Pub/Sub topic.
 - **`gbfs-validator-pubsub`**: Triggered per feed, this function performs the following steps:
   1. **Access the autodiscovery URL and update versions**: The function accesses the autodiscovery URL to update the **GBFSVersions** table.
-  2. **Measure latency and validate the feed**: For each version, the function measures the response latency and validates the feed. The validation summary is stored in GCP, and the total error count is extracted and saved in the **GBFSValidationReport**.
-  3. **Store validation details**: The function stores detailed errors as **GBFSNotice** entities.
+  2. **Measure latency and validate the feed**: For each version, the function measures the response latency and validates the feed with the [GBFS Validator API](../../docs/GbfsValidator.yaml). The validator's response is stored in GCP as is, and the error count is saved in the **GBFSValidationReport**. Errors are counted the way the Mobility Database web validator counts them: an error repeated in each language copy of a file counts once, and system errors (files that could not be loaded) are not counted. When no file could be loaded, no report is stored.
+  3. **Store validation details**: The function groups errors per file by path, with array indexes ignored, and message, and stores each group as a **GBFSNotice**.
 
 ## Function Configuration
 
@@ -59,6 +59,9 @@ The `gbfs-validator-pubsub` function requires the following environment variable
 
 - **`BUCKET_NAME`**: The name of the Cloud Storage bucket where the GBFS snapshots will be stored. Defaults to `"mobilitydata-gbfs-snapshots-dev"` if not set.
 - **`FEEDS_DATABASE_URL`**: The database connection string for accessing the GBFS feeds.
+- **`VALIDATOR_URL`**: The GBFS Validator API `validate` endpoint. Defaults to the production API, `https://gbfs.api.mobilitydatabase.org/validate`.
+- **`VALIDATOR_AUDIENCE`**: The validator's Cloud Run URL, set when `VALIDATOR_URL` points at Cloud Run instead of the public hostname. The function then sends an ID token for this audience, which skips the public hostname's per-IP rate limit. Its service account needs `roles/run.invoker` on the validator service. Terraform sets both from `gbfs_validator_cloud_run_url`, and uses the public hostname when that is empty.
+- **`ENVIRONMENT`**: Added to the `User-Agent` of validator requests (`MobilityDatabase-GBFS-Pipeline/<ENVIRONMENT>`), which separates this pipeline from public use in the validator's request logs.
 - **`MAXIMUM_EXECUTIONS`**: The maximum number of times a trace can be executed before it is considered as having reached its limit. Defaults to `1` if not set.
 
 ## Local Development

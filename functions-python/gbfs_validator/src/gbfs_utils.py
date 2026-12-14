@@ -3,14 +3,24 @@ import os
 from dataclasses import dataclass
 from typing import Dict, Any, List, Optional
 
+import google.auth.transport.requests
 import requests
+from google.oauth2 import id_token
 
 from shared.dataset_service.main import Status
 
 BUCKET_NAME = os.getenv("BUCKET_NAME", "mobilitydata-gbfs-snapshots-dev")
 VALIDATOR_URL = os.getenv(
     "VALIDATOR_URL",
-    "https://gbfs-validator.mobilitydata.org/.netlify/functions/validator-summary",
+    "https://gbfs.api.mobilitydatabase.org/validate",
+)
+VALIDATOR_TIMEOUT_SECONDS = 180
+# Set when VALIDATOR_URL is the validator's Cloud Run URL: Cloud Run then only accepts
+# callers with an ID token for this audience, and the public edge's rate limit is skipped.
+VALIDATOR_AUDIENCE = os.getenv("VALIDATOR_AUDIENCE")
+# Separates this pipeline's requests from public use in the validator's request logs.
+VALIDATOR_USER_AGENT = (
+    f"MobilityDatabase-GBFS-Pipeline/{os.getenv('ENVIRONMENT', 'local')}"
 )
 
 
@@ -91,6 +101,16 @@ class GBFSVersion:
             for version in data
             if "version" in version and "url" in version
         ]
+
+
+def validator_request_headers() -> Dict[str, str]:
+    headers = {"User-Agent": VALIDATOR_USER_AGENT}
+    if VALIDATOR_AUDIENCE:
+        token = id_token.fetch_id_token(
+            google.auth.transport.requests.Request(), VALIDATOR_AUDIENCE
+        )
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
 
 
 def fetch_gbfs_data(url: str) -> Dict[str, Any]:

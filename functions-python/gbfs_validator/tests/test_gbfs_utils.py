@@ -4,12 +4,37 @@ from unittest.mock import patch, MagicMock
 import faker
 from requests import RequestException
 
-from gbfs_utils import fetch_gbfs_data, save_trace_with_error, GBFSEndpoint
+from gbfs_utils import (
+    fetch_gbfs_data,
+    save_trace_with_error,
+    GBFSEndpoint,
+    validator_request_headers,
+    VALIDATOR_USER_AGENT,
+)
 
 
 class TestGbfsUtils(unittest.TestCase):
     def setUp(self):
         self.stable_id = "test_stable_id"
+
+    @patch("gbfs_utils.VALIDATOR_AUDIENCE", None)
+    @patch("gbfs_utils.id_token.fetch_id_token")
+    def test_validator_headers_without_audience(self, mock_fetch_id_token):
+        self.assertEqual(
+            validator_request_headers(), {"User-Agent": VALIDATOR_USER_AGENT}
+        )
+        mock_fetch_id_token.assert_not_called()
+
+    @patch("gbfs_utils.VALIDATOR_AUDIENCE", "https://validator.run.app")
+    @patch("gbfs_utils.id_token.fetch_id_token", return_value="the-token")
+    def test_validator_headers_with_audience(self, mock_fetch_id_token):
+        self.assertEqual(
+            validator_request_headers(),
+            {"User-Agent": VALIDATOR_USER_AGENT, "Authorization": "Bearer the-token"},
+        )
+        self.assertEqual(
+            mock_fetch_id_token.call_args.args[1], "https://validator.run.app"
+        )
 
     @patch("requests.get")
     def test_fetch_gbfs_files(self, mock_get):
