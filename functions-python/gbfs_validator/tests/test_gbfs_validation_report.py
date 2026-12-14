@@ -53,6 +53,19 @@ class TestGbfsValidationReport(unittest.TestCase):
         self.assertEqual(result_files({}), [])
         self.assertIsNone(validator_version({}))
 
+    def test_reads_unexpected_shapes_as_empty(self):
+        for result in ([], None, "x", {"summary": []}, {"summary": {"files": {}}}):
+            self.assertEqual(result_files(result), [])
+            self.assertIsNone(validator_version(result))
+        self.assertEqual(
+            result_files({"summary": {"files": [None, gbfs_file("gbfs")]}}),
+            [gbfs_file("gbfs")],
+        )
+
+    def test_validator_version_fits_column(self):
+        result = {"summary": {"validatorVersion": "2.0.68-SNAPSHOT"}}
+        self.assertEqual(validator_version(result), "2.0.68-SNA")
+
     def test_normalize_instance_path(self):
         self.assertEqual(
             normalize_instance_path("#/data/stations/8/rental_uris/2"),

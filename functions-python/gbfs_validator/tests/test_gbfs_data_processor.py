@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import call, patch
 
 import faker
+from requests import RequestException
 
 from gbfs_data_processor import GBFSDataProcessor
 from gbfs_utils import VALIDATOR_URL, VALIDATOR_TIMEOUT_SECONDS, VALIDATOR_USER_AGENT
@@ -226,6 +227,18 @@ class TestGbfsDataProcessor(unittest.TestCase):
                 features = {e.name for e in gbfs_version.gbfsendpoints if e.is_feature}
                 # gbfs_versions failed to load, so it is not a feature.
                 self.assertEqual(features, {"vehicle_status"})
+
+            # A later run whose validation fails keeps the features found before.
+            mock_post.side_effect = RequestException("validator down")
+            GBFSDataProcessor(
+                stable_id=self.stable_id, feed_id=self.feed_id
+            ).process_gbfs_data(autodiscovery_url, extract_geolocation=False)
+            session.expire_all()
+            for gbfs_version in gbfs_feed.gbfsversions:
+                self.assertEqual(
+                    {e.name for e in gbfs_version.gbfsendpoints if e.is_feature},
+                    {"vehicle_status"},
+                )
 
     @with_db_session(db_url=default_db_url)
     @patch("gbfs_data_processor.create_http_task")

@@ -254,8 +254,9 @@ class GBFSDataProcessor:
 
             gbfs_endpoints = self.gbfs_endpoints.get(gbfs_version_orm.id, [])
             gbfs_endpoints_orm = []
+            # None when the version has no new report: is_feature is then left as it was.
             features = self.validation_reports.get(gbfs_version_orm.id, {}).get(
-                "features", []
+                "features"
             )
             for endpoint in gbfs_endpoints:
                 gbfs_endpoint_orm = self.update_or_create_gbfs_endpoint(
@@ -314,7 +315,7 @@ class GBFSDataProcessor:
         db_session: Session,
         version_id: str,
         endpoint: GBFSEndpoint,
-        features: List[str],
+        features: Optional[List[str]],
     ) -> Gbfsendpoint:
         """Update or create a GBFS endpoint entity."""
         formatted_id = f"{version_id}_{endpoint.name}"
@@ -330,9 +331,10 @@ class GBFSDataProcessor:
                 id=formatted_id, name=endpoint.name, language=endpoint.language
             )
         gbfs_endpoint_orm.url = endpoint.url
-        gbfs_endpoint_orm.is_feature = (
-            endpoint.name in features and endpoint.name in FEATURE_ENDPOINTS
-        )
+        if features is not None:
+            gbfs_endpoint_orm.is_feature = (
+                endpoint.name in features and endpoint.name in FEATURE_ENDPOINTS
+            )
         return gbfs_endpoint_orm
 
     def validate_gbfs_feed_versions(self) -> None:
@@ -366,6 +368,13 @@ class GBFSDataProcessor:
                 continue
 
             files = result_files(json_report_summary)
+            if not files:
+                self.logger.error(
+                    "The validator returned no files for %s: %.500s",
+                    version.url,
+                    json_report_summary,
+                )
+                continue
             if all_files_have_system_errors(files):
                 self.logger.error(
                     "No file of %s could be loaded by the validator: %s",

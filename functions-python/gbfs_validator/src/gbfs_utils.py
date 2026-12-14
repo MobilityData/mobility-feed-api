@@ -14,7 +14,9 @@ VALIDATOR_URL = os.getenv(
     "VALIDATOR_URL",
     "https://gbfs.api.mobilitydatabase.org/validate",
 )
-VALIDATOR_TIMEOUT_SECONDS = 180
+# The function has 540 s for all of a feed's versions; the validator's own limit is
+# 100 s behind Cloudflare but 540 s on its Cloud Run URL.
+VALIDATOR_TIMEOUT_SECONDS = 120
 # Set when VALIDATOR_URL is the validator's Cloud Run URL: Cloud Run then only accepts
 # callers with an ID token for this audience, and the public edge's rate limit is skipped.
 VALIDATOR_AUDIENCE = os.getenv("VALIDATOR_AUDIENCE")

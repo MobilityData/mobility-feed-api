@@ -18,6 +18,9 @@ _ENUM_MESSAGE = re.compile(r"^(.*?) is not a valid enum value$")
 _ENUM_GROUP_MESSAGE = "is not a valid enum value"
 # Width of the gbfsnotice text columns other than message.
 _NOTICE_COLUMN_LENGTH = 255
+# Width of gbfsvalidationreport.validator_version. Staging can run builds such as
+# 2.0.68-SNAPSHOT, and a value that does not fit would roll back the feed's whole update.
+_VERSION_COLUMN_LENGTH = 10
 
 
 @dataclass(frozen=True)
@@ -29,12 +32,21 @@ class NoticeGroup:
     count: int
 
 
-def result_files(result: Dict[str, Any]) -> List[GbfsFile]:
-    return (result.get("summary") or {}).get("files") or []
+def _summary(result: Any) -> Dict[str, Any]:
+    summary = result.get("summary") if isinstance(result, dict) else None
+    return summary if isinstance(summary, dict) else {}
 
 
-def validator_version(result: Dict[str, Any]) -> str | None:
-    return (result.get("summary") or {}).get("validatorVersion")
+def result_files(result: Any) -> List[GbfsFile]:
+    files = _summary(result).get("files")
+    if not isinstance(files, list):
+        return []
+    return [file for file in files if isinstance(file, dict)]
+
+
+def validator_version(result: Any) -> str | None:
+    version = _summary(result).get("validatorVersion")
+    return str(version)[:_VERSION_COLUMN_LENGTH] if version else None
 
 
 def normalize_instance_path(path: str) -> str:
