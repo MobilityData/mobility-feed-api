@@ -43,4 +43,4 @@ Datasets downloaded after the release are validated with the new version as they
 
 ## GBFS validator
 
-Nothing to do. Every non-deprecated GBFS feed is validated each day, Monday to Saturday, with the [GBFS Validator API](GbfsValidator.yaml) of the same environment, so a new version is used from the next day. Each report records the version that produced it.
+Nothing to do. Every non-deprecated GBFS feed is validated each day, Monday to Saturday, with the [GBFS Validator API](https://github.com/MobilityData/gbfs-validator-java/blob/master/gbfs-validator-java-api/src/main/resources/public/openapi.yaml) of the same environment, so a new version is used from the next day. Each report records the version that produced it.
