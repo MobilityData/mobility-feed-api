@@ -1,13 +1,106 @@
+# Dependabot version updates.
+# Docs: https://docs.github.com/code-security/dependabot/working-with-dependabot/dependabot-options-reference
 version: 2
 updates:
-  # The gtfs-validator release the validation worker runs. A bump re-validates every
-  # feed once deployed, so it goes through a reviewed PR.
-  - package-ecosystem: docker
-    directory: /functions-python/gtfs_validator_worker
+  - package-ecosystem: "pip"
+    directories:
+      - "/api"
+      - "/functions-python"
+      - "/functions-python/*"
+      - "/integration-tests"
     schedule:
-      interval: weekly
-    allow:
-      # Only the validator: the Python base image is upgraded on purpose, not weekly.
-      - dependency-name: "*gtfs-validator"
+      interval: "weekly"
+    open-pull-requests-limit: 5
     commit-message:
       prefix: "chore(deps)"
+    groups:
+      # Minor and patch bumps in a single PR; major bumps stay as individual PRs.
+      pip-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
+      pip-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+
+  - package-ecosystem: "npm"
+    directory: "/functions"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      npm-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
+      npm-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+
+  - package-ecosystem: "docker"
+    directories:
+      - "/api"
+      - "/scripts/local_docker"
+      - "/functions-python/gtfs_validator_worker"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      docker-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
+        # A gtfs-validator bump re-validates every feed once deployed: its own PR.
+        exclude-patterns:
+          - "*gtfs-validator"
+
+  - package-ecosystem: "docker-compose"
+    directories:
+      - "/"
+      - "/api"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      docker-compose:
+        patterns:
+          - "*"
+
+  - package-ecosystem: "terraform"
+    directories:
+      - "/infra"
+      - "/infra/*"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      terraform-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
+
+  - package-ecosystem: "github-actions"
+    directories:
+      - "/"
+      - "/.github/actions/*"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "ci(deps)"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
