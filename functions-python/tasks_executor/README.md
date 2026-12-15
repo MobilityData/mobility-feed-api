@@ -1,5 +1,7 @@
 # Tasks Executor
 
+**Patterns used:** [Tasks executor](../../docs/building-blocks/README.md#tasks-executor), [Task execution tracking](../../docs/building-blocks/task-execution-tracking.md), [Fan-out with a monitor](../../docs/building-blocks/fanout.md), [Website revalidation](../../docs/building-blocks/README.md#website-revalidation) ([all building blocks](../../docs/building-blocks/README.md))
+
 This directory contains Google Cloud Functions used as a single point of access to multiple _tasks_.
 
 ## Usage
@@ -20,11 +22,9 @@ Examples:
   "task": "rebuild_missing_validation_reports",
   "payload": {
     "dry_run": true,
-    "bypass_db_update": true,
     "filter_after_in_days": null,
     "force_update": false,
-    "validator_endpoint": "https://stg-gtfs-validator-web-mbzoxaljzq-ue.a.run.app",
-    "limit": 1,    
+    "limit": 1,
     "filter_statuses": ["active", "inactive", "future"]
   }
 }

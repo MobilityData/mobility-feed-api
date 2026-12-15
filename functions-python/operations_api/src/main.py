@@ -26,6 +26,7 @@ from feeds_gen.apis.notifications_api import router as NotificationsApiRouter
 from feeds_gen.apis.users_api import router as UsersApiRouter
 from feeds_gen.apis.parquet_api import router as ParquetApiRouter
 from feeds_gen.apis.config_api import router as ConfigApiRouter
+from feeds_gen.apis.task_runs_api import router as TaskRunsApiRouter
 import functions_framework
 import asyncio
 
@@ -64,6 +65,7 @@ app.include_router(UsersApiRouter)
 app.include_router(ParquetApiRouter)
 app.include_router(NotificationsApiRouter)
 app.include_router(ConfigApiRouter)
+app.include_router(TaskRunsApiRouter)
 
 
 def build_scope_from_wsgi(request: Request) -> dict:

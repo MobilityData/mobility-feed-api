@@ -247,6 +247,21 @@ check GET  "/v1/operations/users?limit=1" 200
 check GET  "/v1/operations/notifications/events?limit=1" 200
 check GET  "/v1/operations/notifications/logs?limit=1" 200
 
+# --- Task runs (read only; the by-id endpoints use a real run from the list and are
+#     skipped when the environment has none)
+check GET  "/v1/operations/task_names" 200
+check GET  "/v1/operations/task_runs?limit=1" 200
+TASK_RUN_ID="$(jq -r '.runs[0].id // empty' "$BODY_FILE" 2>/dev/null || true)"
+if [[ -n "$TASK_RUN_ID" ]]; then
+  check GET  "/v1/operations/task_runs/$TASK_RUN_ID" 200
+  check GET  "/v1/operations/task_runs/$TASK_RUN_ID/entities?limit=1" 200
+fi
+check GET  "/v1/operations/task_runs?task_name=gtfs_validation&limit=1" 200
+VALIDATION_RUN_ID="$(jq -r '.runs[0].id // empty' "$BODY_FILE" 2>/dev/null || true)"
+if [[ -n "$VALIDATION_RUN_ID" ]]; then
+  check GET  "/v1/operations/task_runs/$VALIDATION_RUN_ID/validation_coverage" 200
+fi
+
 # --- summary ------------------------------------------------------------------
 rm -f "$BODY_FILE"
 echo

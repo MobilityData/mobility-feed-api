@@ -37,6 +37,7 @@ from shared.helpers.transform import get_nested_value
 from shared.helpers.feed_status import update_feed_statuses_query
 from shared.helpers.task_execution.task_execution_tracker import TaskExecutionTracker
 from shared.common.gcp_utils import create_web_revalidation_task
+from shared.helpers.task_execution.task_names import TaskName
 
 init_logger()
 
@@ -178,6 +179,7 @@ def generate_report_entities(
         feature.validations.append(validation_report_entity)
         entities.append(feature)
 
+    report_notices = []
     for notice in json_report["notices"]:
         notice_entity = Notice(
             dataset_id=dataset.id,
@@ -187,10 +189,11 @@ def generate_report_entities(
             total_notices=notice["totalNotices"],
         )
         dataset.notices.append(notice_entity)
+        report_notices.append(notice_entity)
         entities.append(notice_entity)
 
-    # Process notices and compute counters
-    populate_counters(dataset.notices, validation_report_entity)
+    # dataset.notices also holds notices from the dataset's earlier reports
+    populate_counters(report_notices, validation_report_entity)
     return entities
 
 
@@ -289,11 +292,10 @@ def create_validation_report_entities(
 
         update_feed_statuses_query(db_session, [feed_stable_id])
 
-        # Update execution tracker regardless of bypass_db_update, so monitoring
-        # works for both pre-release and post-release validation runs.
+        # Update the execution tracker, so that sync_task_run_status can monitor the run.
         try:
             tracker = TaskExecutionTracker(
-                task_name="gtfs_validation",
+                task_name=TaskName.GTFS_VALIDATION.value,
                 run_id=version,
                 db_session=db_session,
             )

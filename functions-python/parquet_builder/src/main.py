@@ -93,10 +93,11 @@ from shared.helpers.sizing import (
 )
 from shared.helpers.task_execution.task_execution_tracker import TaskExecutionTracker
 from shared.helpers.utils import create_http_parquet_builder_task
+from shared.helpers.task_execution.task_names import TaskName
 
 init_logger()
 
-TASK_NAME = "parquet_generation"
+TASK_NAME = TaskName.PARQUET_GENERATION.value
 BUILDER_BASE = "parquet-builder"
 # Two escalations is the whole ladder: x -> m -> l. A third attempt would only repeat the
 # largest worker, so the cap is the ladder's length rather than a tuning knob.

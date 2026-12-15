@@ -235,7 +235,7 @@ def normalize_url_str(url: str | None) -> str:
     - Remove BOM characters
     - Strip fragments and query parameters
     - Remove scheme (http/https) and www prefix
-    - Lowercase the host
+    - Lowercase the whole URL, to match the SQL side in get_feed_by_normalized_url
     """
     u = (url or "").strip().strip("'\"").replace("\ufeff", "")
     u = re.sub(r"#.*$", "", u)
@@ -244,9 +244,6 @@ def normalize_url_str(url: str | None) -> str:
     u = re.sub(r"^www\.", "", u, flags=re.I)
     # remove trailing slashes
     u = re.sub(r"/+$", "", u)
-    if "/" in u:
-        host, rest = u.split("/", 1)
-        return host.lower() + "/" + rest
     return u.lower()
 
 
