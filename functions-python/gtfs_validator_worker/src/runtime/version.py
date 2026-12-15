@@ -16,6 +16,9 @@
 import zipfile
 
 MANIFEST = "META-INF/MANIFEST.MF"
+# The released gtfs-validator images build their jar without the git tag in context,
+# so a 9.0.1 image's jar says 9.0.1-SNAPSHOT.
+SNAPSHOT_SUFFIX = "-SNAPSHOT"
 
 
 def read_jar_version(jar_path: str) -> str:
@@ -29,5 +32,5 @@ def read_jar_version(jar_path: str) -> str:
     for line in manifest.splitlines():
         key, _, value = line.partition(":")
         if key.strip() == "Implementation-Version" and value.strip():
-            return value.strip()
+            return value.strip().removesuffix(SNAPSHOT_SUFFIX)
     raise ValueError(f"No Implementation-Version in {jar_path}")

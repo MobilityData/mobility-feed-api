@@ -2369,8 +2369,7 @@ resource "google_project_iam_member" "service_account_workflow_act_as_binding" {
 # The JVM heap is memory - volume - JVM_NON_HEAP_MB, and must match SIZE_TIERS in
 # functions-python/helpers/validator_policy.py.
 locals {
-  gtfs_validator_pin   = jsondecode(file("${path.module}/../../functions-python/gtfs_validator_worker/validator.json"))
-  gtfs_validator_image = "${var.gcp_region}-docker.pkg.dev/${var.project_id}/${var.docker_repository_name}/gtfs-validator-worker:${var.image_version}-v${local.gtfs_validator_pin.version}"
+  gtfs_validator_image = "${var.gcp_region}-docker.pkg.dev/${var.project_id}/${var.docker_repository_name}/gtfs-validator-worker:${var.image_version}"
   gtfs_validator_sizes = {
     s = {
       memory         = "2Gi"

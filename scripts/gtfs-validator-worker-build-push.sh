@@ -15,8 +15,8 @@
 # limitations under the License.
 #
 # Builds the GTFS validation worker image and pushes it to Artifact Registry as
-# <region>-docker.pkg.dev/<project_id>/<repo_name>/gtfs-validator-worker:<version>-v<validator version>
-# The validator jar comes from functions-python/gtfs_validator_worker/validator.json.
+# <region>-docker.pkg.dev/<project_id>/<repo_name>/gtfs-validator-worker:<version>
+# The validator jar comes from the image pinned in the worker's Dockerfile.
 #
 # Usage: gtfs-validator-worker-build-push.sh -project_id <id> -region <region> -repo_name <repo> -version <version>
 
@@ -39,14 +39,9 @@ done
 
 SCRIPT_PATH="$(dirname -- "${BASH_SOURCE[0]}")"
 WORKER_PATH="$SCRIPT_PATH/../functions-python/gtfs_validator_worker"
-PIN="$WORKER_PATH/validator.json"
-
-VALIDATOR_VERSION=$(jq -r .version "$PIN")
-DOCKER_TAG=${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO_NAME}/gtfs-validator-worker:${VERSION}-v${VALIDATOR_VERSION}
+DOCKER_TAG=${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO_NAME}/gtfs-validator-worker:${VERSION}
 
 "$SCRIPT_PATH/function-python-build.sh" --function_name gtfs_validator_worker
 
 docker buildx build --push --platform linux/amd64 \
-  --build-arg VALIDATOR_JAR_URL="$(jq -r .jar_url "$PIN")" \
-  --build-arg VALIDATOR_JAR_SHA256="$(jq -r .sha256 "$PIN")" \
   -t "$DOCKER_TAG" "$WORKER_PATH"

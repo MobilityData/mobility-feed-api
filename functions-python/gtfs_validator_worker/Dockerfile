@@ -1,19 +1,17 @@
 # Build context: this folder, after `scripts/function-python-build.sh --function_name
 # gtfs_validator_worker` has resolved the shared code into .dist/build.
-# Built by scripts/gtfs-validator-worker-build-push.sh, which reads the jar pin from
-# validator.json.
+# Built by scripts/gtfs-validator-worker-build-push.sh.
+
+# The validator release, pinned by tag and digest; Dependabot bumps both.
+FROM ghcr.io/mobilitydata/gtfs-validator:9.0.1@sha256:8449ff2663fb041b23caacaf3b3335e900e748da705410a9ffbc51d37fe0669b AS validator
+
 FROM python:3.11-slim-bookworm
 
-ARG VALIDATOR_JAR_URL
-ARG VALIDATOR_JAR_SHA256
-
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends openjdk-17-jre-headless curl ca-certificates \
+    && apt-get install -y --no-install-recommends openjdk-17-jre-headless \
     && rm -rf /var/lib/apt/lists/*
 
-RUN mkdir -p /opt/gtfs-validator \
-    && curl -fsSL -o /opt/gtfs-validator/gtfs-validator-cli.jar "${VALIDATOR_JAR_URL}" \
-    && echo "${VALIDATOR_JAR_SHA256}  /opt/gtfs-validator/gtfs-validator-cli.jar" | sha256sum -c -
+COPY --from=validator /gtfs-validator-cli.jar /opt/gtfs-validator/gtfs-validator-cli.jar
 
 WORKDIR /app
 COPY .dist/build/requirements.txt .

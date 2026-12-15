@@ -93,6 +93,16 @@ def test_read_jar_version(tmp_path):
     assert read_jar_version(str(jar)) == "9.0.1"
 
 
+def test_read_jar_version_drops_snapshot(tmp_path):
+    jar = tmp_path / "cli.jar"
+    with zipfile.ZipFile(jar, "w") as archive:
+        archive.writestr(
+            "META-INF/MANIFEST.MF",
+            "Manifest-Version: 1.0\nImplementation-Version: 9.0.1-SNAPSHOT\n",
+        )
+    assert read_jar_version(str(jar)) == "9.0.1"
+
+
 def test_read_jar_version_without_version(tmp_path):
     jar = tmp_path / "cli.jar"
     with zipfile.ZipFile(jar, "w") as archive:
