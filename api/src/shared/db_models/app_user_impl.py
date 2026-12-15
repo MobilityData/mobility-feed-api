@@ -1,6 +1,6 @@
 from shared.notifications.notification_constants import NotificationTypeId
+from shared.db_models.feature_flag_impl import FeatureFlagImpl
 from shared.users_database_gen.sqlacodegen_models import AppUser, FeatureFlag
-from user_service_gen.models.feature_flag import FeatureFlag as FeatureFlagModel
 from user_service_gen.models.user_profile import UserProfile
 
 
@@ -25,15 +25,7 @@ class AppUserImpl(UserProfile):
         # override when set, otherwise the flag's default. A user need not be
         # explicitly linked to a flag to receive its default.
         overrides = {uff.feature_flag_id: uff.value for uff in (user.user_feature_flags or [])}
-        features = [
-            FeatureFlagModel(
-                id=flag.id,
-                name=flag.name,
-                value_type=flag.value_type,
-                value=overrides[flag.id] if overrides.get(flag.id) is not None else flag.default_value,
-            )
-            for flag in (all_flags or [])
-        ]
+        features = [FeatureFlagImpl.from_orm(flag, overrides) for flag in (all_flags or [])]
 
         return cls(
             id=user.id,
