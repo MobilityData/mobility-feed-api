@@ -1,0 +1,13 @@
+version: 2
+updates:
+  # The gtfs-validator release the validation worker runs. A bump re-validates every
+  # feed once deployed, so it goes through a reviewed PR.
+  - package-ecosystem: docker
+    directory: /functions-python/gtfs_validator_worker
+    schedule:
+      interval: weekly
+    allow:
+      # Only the validator: the Python base image is upgraded on purpose, not weekly.
+      - dependency-name: "*gtfs-validator"
+    commit-message:
+      prefix: "chore(deps)"
