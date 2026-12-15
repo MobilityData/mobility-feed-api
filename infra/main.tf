@@ -129,6 +129,9 @@ module "functions-python" {
   user_data_service_account_name  = module.feed-api.user_data_service_account_name
   user_data_retention_days        = var.user_data_retention_days
   parquet_build_requests_topic_id = module.feed-api.parquet_build_requests_topic_id
+
+  docker_repository_name = "${var.artifact_repo_name}-${var.environment}"
+  image_version = var.feed_api_image_version
 }
 
 module "workflows" {

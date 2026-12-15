@@ -1,0 +1,24 @@
+# Web server
+fastapi==0.165.0
+uvicorn==0.30.1
+
+# Common packages
+google-cloud-logging
+psycopg2-binary==2.9.6
+urllib3~=2.8.0
+attrs~=23.1.0
+certifi~=2026.10.18
+
+# SQL Alchemy and Geo Alchemy
+SQLAlchemy==2.0.23
+geoalchemy2==0.14.7
+
+# Google specific packages for this function
+google-cloud-storage
+google-cloud-tasks
+
+# Runtime metrics
+psutil
+
+# Configuration
+python-dotenv==1.2.2

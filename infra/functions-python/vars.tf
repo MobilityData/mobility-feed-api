@@ -215,3 +215,13 @@ variable "parquet_build_requests_topic_id" {
   type        = string
   description = "Topic of requests to convert a dataset to Parquet"
 }
+
+variable "docker_repository_name" {
+  type        = string
+  description = "Artifact Registry repository holding the GTFS validation worker image"
+}
+
+variable "image_version" {
+  type        = string
+  description = "Version the deploy tagged its images with; the worker tag adds the validator version"
+}

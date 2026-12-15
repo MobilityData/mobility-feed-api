@@ -259,16 +259,23 @@ def create_http_task_with_name(
     http_method: any,  # tasks_v2.HttpMethod
     timeout_s: int = 1800,  # 30 minutes
     raise_on_error: bool = False,
+    oidc_audience: str | None = None,
 ):
     """Creates a GCP Cloud Task.
 
     `raise_on_error` is for callers that record state on the strength of the enqueue.
     Off by default: the original callers are fire-and-forget.
+
+    `oidc_audience` defaults to the full URL. A Cloud Run service checks it against its
+    own URL, so a target with a path needs the service URL passed here.
     """
     from google.cloud import tasks_v2
     from google.protobuf import duration_pb2
 
-    token = tasks_v2.OidcToken(service_account_email=os.getenv("SERVICE_ACCOUNT_EMAIL"))
+    token = tasks_v2.OidcToken(
+        service_account_email=os.getenv("SERVICE_ACCOUNT_EMAIL"),
+        audience=oidc_audience,
+    )
 
     parent = client.queue_path(project_id, gcp_region, queue_name)
     logging.info("Queue parent path: %s", parent)

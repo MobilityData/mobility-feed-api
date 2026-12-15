@@ -56,8 +56,12 @@ class MemorySampler:
     open, and every read is guarded: a measurement must never fail the work it measures.
     """
 
-    def __init__(self, interval: float = DEFAULT_SAMPLE_INTERVAL_SECONDS):
+    def __init__(
+        self, interval: float = DEFAULT_SAMPLE_INTERVAL_SECONDS, pid: int = None
+    ):
+        """`pid` samples another process, e.g. a JVM run as a subprocess."""
         self.interval = interval
+        self.pid = pid
         self.peak_rss_bytes = 0
         self.peak_vms_bytes = 0
         self._stop = threading.Event()
@@ -65,7 +69,7 @@ class MemorySampler:
 
     def _sample(self) -> None:
         try:
-            info = psutil.Process().memory_info()
+            info = psutil.Process(self.pid).memory_info()
         except Exception:
             return
         self.peak_rss_bytes = max(self.peak_rss_bytes, info.rss)
