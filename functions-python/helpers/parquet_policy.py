@@ -32,8 +32,9 @@ from shared.helpers.sizing import Size, Tier
 
 MIB = 1024**2
 
-# The run id of every Parquet build's tracking rows: the builder writes under it and the
-# Operations API reads status under it. The builder derives it from the gtfs-garage-core
+# The run id of every Parquet build's tracking rows, for catalog datasets and Garage
+# conversions alike: the builder and the Garage trigger write under it, and the
+# Operations API reads catalog status under it. The builder derives it from the gtfs-garage-core
 # it pins and its tests check the two agree, so a core release that changes the files
 # fails there until this is bumped with it.
 PARQUET_CONVERTER_VERSION = "core-2"
@@ -64,6 +65,11 @@ SIZE_TIERS = (
     # 16Gi memory, 8Gi volume
     Tier(size=Size.L, max_bytes=None, vms_budget_bytes=7992 * MIB),
 )
+
+# How many times a build is tried, counting every failure since its last success. Two
+# escalations is the whole ladder: s -> m -> l. A third attempt on the largest worker would
+# only repeat the last one, so the cap is the ladder's length rather than a tuning knob.
+MAX_ATTEMPTS = 3
 
 # A feed can be pinned to a size by hand through `config_value_feed`. An override is used
 # as given; the measurement is not consulted at all.

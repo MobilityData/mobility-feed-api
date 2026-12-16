@@ -91,6 +91,20 @@ class UserServiceEndpointTests(IntegrationTests):
         # Only listed for users with the admin summary flag, which the test user lacks.
         assert "admin.event_summary" not in types
 
+    def test_default_feature_flags(self):
+        """GET /v1/feature_flags returns flag defaults, ignoring the caller's overrides."""
+        response = self.get_response("v1/feature_flags")
+        assert response.status_code == 200, f"Expected 200, got {response.status_code}."
+        anonymous = {f["id"]: f["value"] for f in response.json()}
+        assert anonymous.get("isNotificationsEnabled") is False, f"Got {anonymous}."
+
+        # The test user overrides the flag to true; the defaults endpoint must not apply it.
+        as_user = {
+            f["id"]: f["value"]
+            for f in self._user_request("GET", "v1/feature_flags", 200)
+        }
+        assert as_user == anonymous
+
     def test_user_subscriptions(self):
         """Create, list, update and delete a feed subscription through /v1/user/subscriptions."""
         self._remove_test_subscriptions()

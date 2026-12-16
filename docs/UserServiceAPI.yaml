@@ -31,6 +31,8 @@ tags:
     description: "User profile management"
   - name: "notifications"
     description: "Notification catalog — the notification types a user can subscribe to."
+  - name: "feature_flags"
+    description: "Feature flag defaults, available without an end-user identity."
   - name: "subscriptions"
     description: >-
       Subscription management keyed on the subscription UUID, with **no end-user
@@ -149,6 +151,31 @@ paths:
                 type: array
                 items:
                   $ref: "#/components/schemas/NotificationType"
+        "401":
+          description: Unauthorized.
+
+  /v1/feature_flags:
+    get:
+      summary: List the default value of every active feature flag
+      description: |
+        Returns every active feature flag with its global default value. User overrides are
+        not applied, so the response is the same for every caller, including guests and calls
+        without an end-user identity. Disabled flags are not included. Use `GET /v1/user` for
+        the values resolved for a signed-in user.
+      operationId: getDefaultUserFeatureFlags
+      tags:
+        - "feature_flags"
+      security:
+        - Authentication: []
+      responses:
+        "200":
+          description: Active feature flags with their default values, ordered by id.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/FeatureFlag"
         "401":
           description: Unauthorized.
 
@@ -744,7 +771,9 @@ components:
           enum: [boolean, string, numeric, array, json]
           description: The type of value this flag carries.
         value:
-          description: Resolved flag value — the user's override if set, otherwise the global default.
+          description: >
+            Flag value. On user profiles, the user's override if set, otherwise the global
+            default. On `GET /v1/feature_flags`, always the global default.
           nullable: true
 
   securitySchemes:

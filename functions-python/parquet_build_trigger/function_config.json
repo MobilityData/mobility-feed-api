@@ -1,0 +1,37 @@
+{
+  "name": "parquet-build-trigger",
+  "description": "Starts the Parquet conversion of a dataset once: a Garage upload when its file arrives or the Garage API asks, or a catalog GTFS dataset a Garage user asked to browse",
+  "entry_point": "parquet_build_trigger",
+  "timeout": 120,
+  "memory": "512Mi",
+  "trigger_http": false,
+  "include_folders": ["helpers"],
+  "include_api_folders": ["database_gen", "database", "common", "users_database_gen"],
+  "environment_variables": [
+    {
+      "key": "USER_DATASETS_BUCKET_NAME"
+    },
+    {
+      "key": "USER_DATA_SERVICE_ACCOUNT"
+    },
+    {
+      "key": "USER_DATA_RETENTION_DAYS"
+    },
+    {
+      "key": "DATASETS_BUCKET_NAME"
+    }
+  ],
+  "secret_environment_variables": [
+    {
+      "key": "FEEDS_DATABASE_URL"
+    },
+    {
+      "key": "USERS_DATABASE_URL"
+    }
+  ],
+  "ingress_settings": "ALLOW_ALL",
+  "max_instance_request_concurrency": 1,
+  "max_instance_count": 10,
+  "min_instance_count": 0,
+  "available_cpu": 1
+}

@@ -685,6 +685,41 @@ class TestEscalationOnFailure(BuildTestCase):
         self.enqueue.assert_called_once()
         self.assertEqual(self.enqueue.call_args.kwargs["size"], main.Size.M)
 
+    def test_an_escalated_failure_is_not_final(self):
+        """So the API reports it as preparing and the trigger does not queue a second
+        build next to the escalated one."""
+        self._fail_with(MemoryError())
+
+        self.assertEqual(
+            self.tracker.mark_failed.call_args.kwargs["metadata"], {"final": False}
+        )
+
+    def test_the_escalated_build_is_not_forced(self):
+        """Forcing would let it release a set another build completed meanwhile."""
+        self._fail_with(MemoryError())
+
+        self.assertNotIn("force", self.enqueue.call_args.kwargs)
+
+    def test_a_failure_that_is_not_retried_is_final(self):
+        self._fail_with(ValueError("no tables could be converted"))
+
+        self.assertEqual(
+            self.tracker.mark_failed.call_args.kwargs["metadata"], {"final": True}
+        )
+
+    def test_a_lost_re_queue_makes_the_failure_final(self):
+        self.enqueue.side_effect = RuntimeError("no queue")
+
+        self._fail_with(MemoryError())
+
+        finals = [
+            call.kwargs["metadata"]["final"]
+            for call in self.tracker.mark_failed.call_args_list
+        ]
+        self.assertEqual(finals, [False, True])
+        kwargs = self.tracker.record_attempt.call_args.kwargs
+        self.assertIsNone(kwargs["escalated_to"])
+
     def test_a_disk_failure_escalates_too(self):
         self._fail_with(OSError(28, "No space left on device"))
 

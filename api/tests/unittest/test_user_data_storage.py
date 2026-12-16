@@ -46,7 +46,7 @@ def datasets_bucket():
 def task_outputs_bucket():
     bucket = MagicMock()
     bucket.name = "task-outputs"
-    with patch.object(user_data_storage, "_task_outputs_bucket", return_value=bucket):
+    with patch.object(user_data_storage, "task_outputs_bucket", return_value=bucket):
         yield bucket
 
 
@@ -119,3 +119,28 @@ class TestRetention:
     def test_default_period(self, monkeypatch):
         monkeypatch.delenv("USER_DATA_RETENTION_DAYS", raising=False)
         assert user_data_retention.retention() == timedelta(days=user_data_retention.DEFAULT_RETENTION_DAYS)
+
+
+class TestUploadFinishedAt:
+    def _blob(self, monkeypatch, blob):
+        monkeypatch.setenv("USER_DATASETS_BUCKET_NAME", "user-datasets")
+        client = MagicMock()
+        client.bucket.return_value.blob.return_value = blob
+        return patch.object(user_data_storage, "_client", return_value=client), client
+
+    def test_is_the_upload_time_of_the_dataset_file(self, monkeypatch):
+        blob = MagicMock(updated=datetime(2026, 1, 1, tzinfo=timezone.utc))
+        patcher, client = self._blob(monkeypatch, blob)
+        with patcher:
+            assert user_data_storage.upload_finished_at("user-1", "dataset-1") == blob.updated
+        client.bucket.assert_called_with("user-datasets")
+        client.bucket.return_value.blob.assert_called_with(upload_object_name("user-1", "dataset-1"))
+
+    def test_is_none_before_the_upload(self, monkeypatch):
+        from google.api_core.exceptions import NotFound
+
+        blob = MagicMock()
+        blob.reload.side_effect = NotFound("missing")
+        patcher, _ = self._blob(monkeypatch, blob)
+        with patcher:
+            assert user_data_storage.upload_finished_at("user-1", "dataset-1") is None

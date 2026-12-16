@@ -35,6 +35,8 @@ user_dataset_not_found: Final[str] = "Dataset not found."
 request_body_required: Final[str] = "The request body is required."
 user_dataset_conversion_failed: Final[str] = "The dataset could not be converted."
 user_dataset_too_large: Final[str] = "The file is larger than the allowed upload size."
+gtfs_dataset_not_found: Final[str] = "GTFS dataset not found."
+parquet_conversion_not_started: Final[str] = "The conversion could not be started. Try again later."
 
 
 class InternalHTTPException(Exception):
