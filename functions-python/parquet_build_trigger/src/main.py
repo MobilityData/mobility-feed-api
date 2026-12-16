@@ -48,7 +48,7 @@ import logging
 import re
 import zipfile
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import functions_framework
@@ -110,6 +110,8 @@ UPLOAD_OBJECT = re.compile(
 # Enough to hold a zip's central directory in one request.
 CENTRAL_DIRECTORY_CHUNK = 1024 * 1024
 STALLED = "stalled"
+# How long a catalog dataset that failed MAX_ATTEMPTS times is left before it is tried again.
+CATALOG_RETRY_COOLDOWN = timedelta(hours=24)
 
 
 @dataclass(frozen=True)
@@ -268,8 +270,9 @@ def start_catalog_dataset_conversion(
     """Queue the Parquet build of a catalog dataset, unless it is converted or under way.
 
     A failed build, a stalled one and an expired set are started again: the request
-    comes from a user asking to browse the dataset now. Returns what happened, for the
-    log and the tests.
+    comes from a user asking to browse the dataset now. A failure the builder is retrying
+    counts as under way, and a dataset whose retries are spent waits out a cool-down.
+    Returns what happened, for the log and the tests.
     """
     dataset_stable_id = request.dataset_stable_id
     dataset = (
@@ -305,12 +308,21 @@ def start_catalog_dataset_conversion(
             db_session.rollback()
             logging.info("Dataset %s is already converted", dataset_stable_id)
             return "already converted"
-        if row.status in (STATUS_TRIGGERED, STATUS_IN_PROGRESS) and not _is_stalled(
-            db_session, row.id
-        ):
+        if _catalog_build_under_way(row) and not _is_stalled(db_session, row.id):
             db_session.rollback()
             logging.info("Dataset %s is already being converted", dataset_stable_id)
             return "already started"
+        if row.status == STATUS_FAILED and _catalog_retries_spent(
+            tracker, dataset_stable_id
+        ):
+            db_session.rollback()
+            logging.warning(
+                "Dataset %s failed %s times; not retrying it before %s has passed",
+                dataset_stable_id,
+                MAX_ATTEMPTS,
+                CATALOG_RETRY_COOLDOWN,
+            )
+            return "retries spent"
         tracker.mark_triggered(dataset_stable_id, metadata=started)
     # Committed before the queueing, as the Operations API does: the builder can be
     # dispatched before this returns, and its claim must find the row `triggered`.
@@ -333,6 +345,35 @@ def start_catalog_dataset_conversion(
         sizing["variant_basis"],
     )
     return "started"
+
+
+def _catalog_build_under_way(row) -> bool:
+    """Queued or running, or failed with the builder retrying it on a larger worker."""
+    if row.status in (STATUS_TRIGGERED, STATUS_IN_PROGRESS):
+        return True
+    return (
+        row.status == STATUS_FAILED
+        and (row.metadata_ or {}).get(FINAL_FAILURE_KEY) is False
+    )
+
+
+def _catalog_retries_spent(tracker, dataset_stable_id: str) -> bool:
+    """Whether the dataset has failed MAX_ATTEMPTS times since it last succeeded, the
+    latest within CATALOG_RETRY_COOLDOWN.
+
+    Any Garage user can ask for a failed dataset again, so one that always fails would
+    otherwise be rebuilt on every request, on the largest worker if an escalation pinned
+    it there. The cool-down lets it be tried again once whatever failed may have changed.
+    """
+    if tracker.attempts_since_success(dataset_stable_id) < MAX_ATTEMPTS:
+        return False
+    last = tracker.last_failure(dataset_stable_id)
+    if last is None or last.finished_at is None:
+        return False
+    finished_at = last.finished_at
+    if finished_at.tzinfo is None:
+        finished_at = finished_at.replace(tzinfo=timezone.utc)
+    return datetime.now(timezone.utc) - finished_at < CATALOG_RETRY_COOLDOWN
 
 
 def _stalled_rows(row_id):

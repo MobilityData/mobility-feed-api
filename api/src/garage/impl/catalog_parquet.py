@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from garage_gen.models.gtfs_dataset_parquet import GtfsDatasetParquet
 from garage_gen.models.gtfs_dataset_parquet_status import GtfsDatasetParquetStatus
 from shared.common.user_task_state import (
+    FINAL_FAILURE_KEY,
     STALLED_AFTER_SECONDS,
     TRACKER_COMPLETED,
     TRACKER_FAILED,
@@ -33,8 +34,9 @@ def dataset_exists(db_session: Session, dataset_stable_id: str) -> bool:
 def parquet_state(db_session: Session, dataset_stable_id: str) -> GtfsDatasetParquet:
     """Where the dataset's Parquet stands.
 
-    A conversion that has not moved for STALLED_AFTER_SECONDS reads as `absent`, as do expired
-    files: asking again then starts a new conversion, which the trigger does in both cases.
+    A failure the builder is retrying reads as `preparing`, and only a final one as `failed`. A
+    conversion that has not moved for STALLED_AFTER_SECONDS reads as `absent`, as do expired files:
+    asking again then starts a new conversion, which the trigger does in both cases.
     """
     result = (
         db_session.query(TaskExecutionLog, last_activity_before(STALLED_AFTER_SECONDS).label("idle"))
@@ -61,6 +63,9 @@ def parquet_state(db_session: Session, dataset_stable_id: str) -> GtfsDatasetPar
             base_url=metadata.get("base_url"),
             expires_at=expires,
         )
+    if row.status == TRACKER_FAILED and metadata.get(FINAL_FAILURE_KEY) is False:
+        # The builder re-queued it on a larger worker, so it is still being converted.
+        return absent if idle else preparing(dataset_stable_id)
     if row.status == TRACKER_FAILED:
         return GtfsDatasetParquet(
             id=dataset_stable_id,

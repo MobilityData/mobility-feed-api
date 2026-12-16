@@ -245,23 +245,20 @@ def _own_variant() -> Optional[Size]:
     return None
 
 
-def _escalate_after_failure(
+def _escalation_target(
     tracker,
     db_session,
     dataset,
     dataset_stable_id: str,
-    feed_stable_id: str,
     variant: Optional[Size],
     error: BaseException,
-    retention_days: int,
     logger,
 ) -> Optional[Size]:
-    """Move the feed up a rung and re-queue, when the failure warrants it.
+    """The size to re-queue a failed build on, or None when it should not be retried.
 
-    Returns the size it escalated to, or None when it declined. Declining is the common
-    case and has three reasons, all terminal: the failure was not a resource one, the
-    build was already on the largest worker, or the attempt cap is spent. Each is a stop,
-    because the alternative is a queue loop that costs money.
+    Declining is the common case and has three reasons, all terminal: the failure was not
+    a resource one, the build was already on the largest worker, or the attempt cap is
+    spent. Each is a stop, because the alternative is a queue loop that costs money.
     """
     kind = classify_failure(error)
     if not kind.is_resource:
@@ -299,7 +296,26 @@ def _escalate_after_failure(
             kind.value,
         )
         return None
+    return target
 
+
+def _requeue_after_failure(
+    db_session,
+    dataset,
+    dataset_stable_id: str,
+    feed_stable_id: str,
+    variant: Optional[Size],
+    target: Size,
+    error: BaseException,
+    retention_days: int,
+    logger,
+) -> None:
+    """Move the feed up to `target` and queue the build there.
+
+    Not forced: the failed row is claimable as it is, and forcing would let this build
+    release a set that a user-requested build completed in the meantime.
+    """
+    feed = dataset.feed
     # Only when it disagrees with the measurement: an override that merely restates the
     # measured tier pins the feed to it for good, and this dataset is already on its way
     # to `target` through the task below either way.
@@ -317,18 +333,16 @@ def _escalate_after_failure(
         dataset_stable_id,
         variant.value if variant else "unknown",
         target.value,
-        kind.value,
+        classify_failure(error).value,
     )
     create_http_parquet_builder_task(
         feed_stable_id,
         dataset_stable_id,
-        force=True,
         retention_days=retention_days,
         size=target,
         variant_basis=Basis.AUTO.value,
         override=target.value,
     )
-    return target
 
 
 def _recent_attempts(db_session, feed, limit: int) -> list:
@@ -651,36 +665,19 @@ def build_parquet(
         # The failure may have come from a commit, which leaves the session refusing
         # every statement until it is rolled back - `mark_failed` included.
         db_session.rollback()
-        # Releases the claim as well as recording why, so the dataset can be retried
-        # without waiting out the lease.
+        # Everything below is best-effort: the build has already failed, and losing the
+        # original exception to a bookkeeping error would hide the thing worth reading.
+        escalated_to = _fail_catalog_build(
+            tracker,
+            db_session,
+            dataset_stable_id,
+            feed_stable_id,
+            variant,
+            error,
+            retention_days,
+            logger,
+        )
         try:
-            tracker.mark_failed(dataset_stable_id, error_message=str(error))
-            db_session.commit()
-        except Exception:
-            logger.exception(
-                "Could not record the failure for %s; the claim will expire with its "
-                "lease",
-                dataset_stable_id,
-            )
-            db_session.rollback()
-
-        # Recording the attempt and escalating are best-effort: the build has already
-        # failed, and losing the original exception to a bookkeeping error would hide
-        # the thing worth reading.
-        escalated_to = None
-        try:
-            dataset = _dataset_row(db_session, dataset_stable_id)
-            escalated_to = _escalate_after_failure(
-                tracker,
-                db_session,
-                dataset,
-                dataset_stable_id,
-                feed_stable_id,
-                variant,
-                error,
-                retention_days,
-                logger,
-            )
             tracker.record_attempt(
                 dataset_stable_id,
                 status="failed",
@@ -699,6 +696,77 @@ def build_parquet(
             logger.exception("Could not record the attempt for %s", dataset_stable_id)
             db_session.rollback()
         raise
+
+
+def _fail_catalog_build(
+    tracker,
+    db_session,
+    dataset_stable_id: str,
+    feed_stable_id: str,
+    variant: Optional[Size],
+    error: BaseException,
+    retention_days: int,
+    logger,
+) -> Optional[Size]:
+    """Record the failure, then re-queue one rung up when it was for lack of resources.
+
+    As `_fail_user_task` does: the failure is committed before the re-queue, so the next
+    worker's claim finds the row `failed`, and recorded as not final while a re-queue is
+    planned, so the API reports the dataset as still preparing and the trigger does not
+    start a second build next to it. Made final again if the re-queue fails. Returns the
+    size it was re-queued on, or None.
+    """
+    target = None
+    dataset = None
+    try:
+        dataset = _dataset_row(db_session, dataset_stable_id)
+        target = _escalation_target(
+            tracker, db_session, dataset, dataset_stable_id, variant, error, logger
+        )
+    except Exception:
+        logger.exception("Could not decide whether to retry %s", dataset_stable_id)
+        db_session.rollback()
+
+    def record(final: bool) -> bool:
+        # Releases the claim as well as recording why, so the dataset can be retried
+        # without waiting out the lease.
+        try:
+            tracker.mark_failed(
+                dataset_stable_id,
+                error_message=str(error),
+                metadata={FINAL_FAILURE_KEY: final},
+            )
+            db_session.commit()
+            return True
+        except Exception:
+            logger.exception(
+                "Could not record the failure for %s; the claim will expire with its "
+                "lease",
+                dataset_stable_id,
+            )
+            db_session.rollback()
+            return False
+
+    if not record(final=target is None) or target is None:
+        return None
+    try:
+        _requeue_after_failure(
+            db_session,
+            dataset,
+            dataset_stable_id,
+            feed_stable_id,
+            variant,
+            target,
+            error,
+            retention_days,
+            logger,
+        )
+        return target
+    except Exception:
+        logger.exception("Could not re-queue %s", dataset_stable_id)
+        db_session.rollback()
+        record(final=True)
+        return None
 
 
 def _progress_reporter(

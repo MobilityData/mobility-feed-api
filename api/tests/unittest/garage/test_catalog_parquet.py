@@ -114,6 +114,22 @@ class TestGetParquet:
         assert body["status"] == "failed"
         assert body["message"] == "Not a GTFS feed"
 
+    def test_a_failure_being_retried_is_preparing(self, db, make_user, track):  # noqa: F811
+        """The builder re-queued it on a larger worker, so the conversion is still under way."""
+        track("failed", metadata={"final": False}, error_message="Memory limit exceeded")
+
+        assert client.get(_path(), headers=_headers(make_user())).json()["status"] == "preparing"
+
+    def test_a_retry_that_was_lost_is_absent(self, db, make_user, track):  # noqa: F811
+        track("failed", metadata={"final": False}, triggered_at=_utc_now() - timedelta(hours=2))
+
+        assert client.get(_path(), headers=_headers(make_user())).json()["status"] == "absent"
+
+    def test_a_final_failure_is_failed(self, db, make_user, track):  # noqa: F811
+        track("failed", metadata={"final": True}, error_message="Not a GTFS feed")
+
+        assert client.get(_path(), headers=_headers(make_user())).json()["status"] == "failed"
+
     def test_the_newest_row_wins(self, db, make_user, track):  # noqa: F811
         track("failed", error_message="old", run_id="core-1")
         track("completed", metadata={"base_url": BASE_URL}, run_id="core-2")
@@ -140,6 +156,12 @@ class TestConvertParquet:
 
         assert client.post(_path(), headers=_headers(make_user())).json()["status"] == "preparing"
         request_catalog_conversion.assert_called_once_with(DATASET)
+
+    def test_a_failure_being_retried_does_not_ask(self, db, make_user, track, request_catalog_conversion):  # noqa: F811
+        track("failed", metadata={"final": False})
+
+        assert client.post(_path(), headers=_headers(make_user())).json()["status"] == "preparing"
+        request_catalog_conversion.assert_not_called()
 
     def test_ready_does_not_ask(self, db, make_user, track, request_catalog_conversion):  # noqa: F811
         track("completed", metadata={"base_url": BASE_URL})

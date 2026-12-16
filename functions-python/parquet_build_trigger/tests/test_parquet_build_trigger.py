@@ -735,6 +735,58 @@ class TestCatalogDatasets(unittest.TestCase):
         self.assertEqual(self.trigger(), "started")
         self.assertEqual(self.status(), ["triggered"])
 
+    def test_a_failure_being_retried_is_left_alone(self):
+        """The builder re-queued it on a larger worker; a second build would race it."""
+        self.track("failed", {"final": False}, completed_at=_utc_now())
+
+        self.assertEqual(self.trigger(), "already started")
+        self.enqueue.assert_not_called()
+
+    def test_a_retry_that_was_lost_is_started_again(self):
+        self.track(
+            "failed", {"final": False}, completed_at=_utc_now() - timedelta(hours=2)
+        )
+
+        self.assertEqual(self.trigger(), "started")
+        self.enqueue.assert_called_once()
+
+    def fail_attempts(self, count, finished_at):
+        with Database().start_db_session() as session:
+            for attempt in range(1, count + 1):
+                session.add(
+                    TaskExecutionAttempt(
+                        task_name=main.CATALOG_TASK_NAME,
+                        entity_id=self.dataset_stable_id,
+                        run_id=main.PARQUET_CONVERTER_VERSION,
+                        attempt=attempt,
+                        status="failed",
+                        started_at=finished_at,
+                        finished_at=finished_at,
+                    )
+                )
+
+    def test_a_dataset_that_keeps_failing_is_not_rebuilt_on_every_request(self):
+        self.fail_attempts(main.MAX_ATTEMPTS, _utc_now() - timedelta(minutes=5))
+        self.track("failed", {"final": True}, completed_at=_utc_now())
+
+        self.assertEqual(self.trigger(), "retries spent")
+        self.enqueue.assert_not_called()
+        self.assertEqual(self.status(), ["failed"])
+
+    def test_a_dataset_out_of_retries_is_tried_again_after_the_cool_down(self):
+        long_ago = _utc_now() - main.CATALOG_RETRY_COOLDOWN - timedelta(hours=1)
+        self.fail_attempts(main.MAX_ATTEMPTS, long_ago)
+        self.track("failed", {"final": True}, completed_at=long_ago)
+
+        self.assertEqual(self.trigger(), "started")
+        self.enqueue.assert_called_once()
+
+    def test_a_failure_under_the_cap_is_started_again(self):
+        self.fail_attempts(main.MAX_ATTEMPTS - 1, _utc_now())
+        self.track("failed", {"final": True}, completed_at=_utc_now())
+
+        self.assertEqual(self.trigger(), "started")
+
     def test_a_rebuild_restarts_the_row_clock(self):
         """Otherwise the rebuild still reads as stalled, and is queued again."""
         long_ago = _utc_now() - timedelta(days=3)

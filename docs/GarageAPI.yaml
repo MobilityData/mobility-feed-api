@@ -210,6 +210,12 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/GtfsDatasetNotFound"
+        "503":
+          description: The conversion could not be started. Nothing was queued; ask again later.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
 components:
   parameters:

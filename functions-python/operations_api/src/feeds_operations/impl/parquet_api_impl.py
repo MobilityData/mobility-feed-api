@@ -34,6 +34,7 @@ from sqlalchemy.orm import Session
 from feeds_gen.apis.parquet_api_base import BaseParquetApi
 from feeds_gen.models.parquet_dataset_state import ParquetDatasetState
 from feeds_gen.models.parquet_generate_request import ParquetGenerateRequest
+from shared.common.user_task_state import FINAL_FAILURE_KEY
 from shared.database.database import with_db_session
 from shared.database_gen.sqlacodegen_models import Gtfsdataset, Gtfsfeed
 from shared.helpers.parquet_policy import PARQUET_CONVERTER_VERSION
@@ -279,7 +280,8 @@ def _state_of(db_session: Session, feed, dataset) -> ParquetDatasetState:
             **base,
         )
 
-    if row.status == STATUS_FAILED:
+    # A failure the builder is retrying on a larger worker falls through to preparing.
+    if row.status == STATUS_FAILED and metadata.get(FINAL_FAILURE_KEY) is not False:
         return ParquetDatasetState(
             status=STATUS_FAILED_STATE,
             message=row.error_message or "The conversion failed.",
