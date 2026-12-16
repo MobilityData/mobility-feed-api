@@ -20,10 +20,12 @@ updates:
         update-types:
           - "minor"
           - "patch"
-      pip-security:
-        applies-to: security-updates
-        patterns:
-          - "*"
+      # One PR per major across all directories, not one per directory.
+      pip-major:
+        applies-to: version-updates
+        update-types:
+          - "major"
+        group-by: dependency-name
 
   - package-ecosystem: "npm"
     directory: "/functions"
@@ -38,10 +40,6 @@ updates:
         update-types:
           - "minor"
           - "patch"
-      npm-security:
-        applies-to: security-updates
-        patterns:
-          - "*"
 
   - package-ecosystem: "docker"
     directories:
@@ -62,6 +60,10 @@ updates:
         # A gtfs-validator bump re-validates every feed once deployed: its own PR.
         exclude-patterns:
           - "*gtfs-validator"
+    ignore:
+      # PR checks run on Python 3.11 and never build these images.
+      - dependency-name: "python"
+        versions: [">= 3.12"]
 
   - package-ecosystem: "docker-compose"
     directories:
@@ -75,11 +77,18 @@ updates:
       docker-compose:
         patterns:
           - "*"
+    ignore:
+      # Must match production's Postgres major; local ./data does not survive a major bump.
+      - dependency-name: "postgis/postgis"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: "terraform"
     directories:
+      # Root modules only: their lock files pin the providers.
       - "/infra"
-      - "/infra/*"
+      - "/infra/batch"
+      - "/infra/postgresql"
+      - "/infra/terraform-init"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
@@ -101,6 +110,7 @@ updates:
     commit-message:
       prefix: "ci(deps)"
     groups:
+      # PR checks only run actions/*; third-party actions run in deploys, so each gets its own PR.
       github-actions:
         patterns:
-          - "*"
+          - "actions/*"
