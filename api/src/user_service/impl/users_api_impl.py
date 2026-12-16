@@ -24,6 +24,7 @@ from sqlalchemy.orm import selectinload
 
 from middleware.request_context import get_request_context
 from shared.common.early_access import apply_invited_email_grants
+from shared.common.feature_flags import active_feature_flags
 from shared.database.database import generate_unique_id
 from shared.database.users_database import with_users_db_session
 from shared.db_models.app_user_impl import AppUserImpl
@@ -32,7 +33,6 @@ from shared.db_models.notification_subscription_impl import NotificationSubscrip
 from shared.db_models.subscription_feed_group_impl import SubscriptionFeedGroupImpl
 from shared.users_database_gen.sqlacodegen_models import (
     AppUser,
-    FeatureFlag,
     UserFeatureFlag,
     NotificationSubscription as NotificationSubscriptionOrm,
     NotificationSubscriptionFeed as NotificationSubscriptionFeedOrm,
@@ -121,7 +121,7 @@ class UsersApiImpl(BaseUsersApi):
                     user_id,
                 )
 
-        all_flags = db_session.query(FeatureFlag).filter(FeatureFlag.disabled.is_(False)).order_by(FeatureFlag.id).all()
+        all_flags = active_feature_flags(db_session)
         return AppUserImpl.from_orm(user, all_flags)
 
     @with_users_db_session
@@ -168,7 +168,7 @@ class UsersApiImpl(BaseUsersApi):
 
         db_session.flush()
 
-        all_flags = db_session.query(FeatureFlag).filter(FeatureFlag.disabled.is_(False)).order_by(FeatureFlag.id).all()
+        all_flags = active_feature_flags(db_session)
         return AppUserImpl.from_orm(user, all_flags)
 
     @with_users_db_session
@@ -194,7 +194,7 @@ class UsersApiImpl(BaseUsersApi):
         if turn_off_announcements_if_unsubscribed_in_brevo(user):
             db_session.flush()
 
-        all_flags = db_session.query(FeatureFlag).filter(FeatureFlag.disabled.is_(False)).order_by(FeatureFlag.id).all()
+        all_flags = active_feature_flags(db_session)
         return AppUserImpl.from_orm(user, all_flags)
 
     # ── Subscriptions ────────────────────────────────────────────────────────
