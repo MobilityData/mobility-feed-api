@@ -116,6 +116,13 @@ module "functions-python" {
   web_app_revalidate_url = var.web_app_revalidate_url
   web_app_revalidate_secret = var.web_app_revalidate_secret
   brevo_api_announcements_list_id = var.brevo_api_announcements_list_id
+
+  user_datasets_bucket_name       = module.feed-api.user_datasets_bucket_name
+  user_task_outputs_bucket_name   = module.feed-api.user_task_outputs_bucket_name
+  user_data_service_account_email = module.feed-api.user_data_service_account_email
+  user_data_service_account_name  = module.feed-api.user_data_service_account_name
+  user_data_retention_days        = var.user_data_retention_days
+  parquet_build_requests_topic_id = module.feed-api.parquet_build_requests_topic_id
 }
 
 module "workflows" {
