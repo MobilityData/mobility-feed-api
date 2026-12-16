@@ -41,3 +41,8 @@ def feature_flag_enabled(db_session, user_id: str, flag_id: str) -> bool:
         enabled,
     )
     return enabled
+
+
+def active_feature_flags(db_session) -> list[FeatureFlag]:
+    """Flags exposed to consumers (``disabled`` is false), ordered by id."""
+    return db_session.query(FeatureFlag).filter(FeatureFlag.disabled.is_(False)).order_by(FeatureFlag.id).all()
