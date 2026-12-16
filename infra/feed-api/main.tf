@@ -151,6 +151,10 @@ resource "google_cloud_run_v2_service" "mobility-feed-api" {
         name  = "USER_DATA_RETENTION_DAYS"
         value = tostring(var.user_data_retention_days)
       }
+      env {
+        name  = "PARQUET_BUILD_REQUESTS_TOPIC"
+        value = google_pubsub_topic.parquet_build_requests.id
+      }
       resources {
         limits = {
           cpu    = "1"
@@ -285,6 +289,36 @@ resource "google_service_account_iam_member" "containers_sign_as_user_data" {
   member             = "serviceAccount:${google_service_account.containers_service_account.email}"
 }
 
+# Requests to convert a dataset to Parquet, handled by the parquet-build-trigger function. The datasets
+# bucket notifies it of every finished upload, and the API publishes here when it finds an upload whose
+# conversion has not started, in case that notification was lost.
+resource "google_pubsub_topic" "parquet_build_requests" {
+  name = "parquet-build-requests-${var.environment}"
+}
+
+data "google_storage_project_service_account" "gcs_service_agent" {
+}
+
+resource "google_pubsub_topic_iam_member" "parquet_build_requests_publishers" {
+  for_each = {
+    gcs_notifications = "serviceAccount:${data.google_storage_project_service_account.gcs_service_agent.email_address}"
+    api               = "serviceAccount:${google_service_account.containers_service_account.email}"
+  }
+  topic  = google_pubsub_topic.parquet_build_requests.id
+  role   = "roles/pubsub.publisher"
+  member = each.value
+}
+
+# Every object finished in the datasets bucket. The trigger only acts on uploads, which it tells apart
+# by their object names; GCS notifications cannot filter on a pattern.
+resource "google_storage_notification" "user_datasets_uploaded" {
+  bucket         = google_storage_bucket.user_datasets_bucket.name
+  topic          = google_pubsub_topic.parquet_build_requests.id
+  payload_format = "JSON_API_V1"
+  event_types    = ["OBJECT_FINALIZE"]
+  depends_on     = [google_pubsub_topic_iam_member.parquet_build_requests_publishers]
+}
+
 output "feed_api_uri" {
   value       = google_cloud_run_v2_service.mobility-feed-api.uri
   description = "Main URI of the Feed API"
@@ -293,4 +327,29 @@ output "feed_api_uri" {
 output "feed_api_name" {
   value       = google_cloud_run_v2_service.mobility-feed-api.name
   description = "Main URI of the Feed API"
+}
+
+output "user_datasets_bucket_name" {
+  value       = google_storage_bucket.user_datasets_bucket.name
+  description = "Private bucket holding the datasets users upload"
+}
+
+output "user_task_outputs_bucket_name" {
+  value       = google_storage_bucket.user_task_outputs_bucket.name
+  description = "Public bucket holding the output of users' tasks"
+}
+
+output "user_data_service_account_email" {
+  value       = google_service_account.user_data_service_account.email
+  description = "Service account that can write to the user data buckets"
+}
+
+output "user_data_service_account_name" {
+  value       = google_service_account.user_data_service_account.name
+  description = "Resource name of the user data service account, for IAM bindings"
+}
+
+output "parquet_build_requests_topic_id" {
+  value       = google_pubsub_topic.parquet_build_requests.id
+  description = "Topic the parquet-build-trigger function handles"
 }

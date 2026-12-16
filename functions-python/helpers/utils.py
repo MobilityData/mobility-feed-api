@@ -952,6 +952,7 @@ def create_http_parquet_builder_task(
     size: Optional["Size"] = None,
     variant_basis: Optional[str] = None,
     override: Optional[str] = None,
+    require_queue: bool = False,
 ) -> None:
     """
     Create a task to render a dataset as Parquet, on the worker sized for it.
@@ -967,17 +968,11 @@ def create_http_parquet_builder_task(
     The task is unnamed. A name after the dataset stays reserved for about an hour after
     the task completes, so a retry after a failed conversion would be dropped as a
     duplicate. Deduplication is the builder's database claim.
+
+    A missing queue is logged and skipped unless `require_queue` is set, in which case it
+    raises: a caller with no operator behind it cannot leave the dataset waiting.
     """
-    from google.cloud import tasks_v2
-    from google.protobuf import timestamp_pb2
-    from shared.common.gcp_utils import create_http_task_with_name
-    from shared.helpers.sizing import LARGEST, function_name, queue_env_var
-    import json
-
-    size = size or LARGEST
-
-    client = tasks_v2.CloudTasksClient()
-    body = json.dumps(
+    _enqueue_parquet_build(
         {
             "feed_stable_id": feed_stable_id,
             "dataset_stable_id": dataset_stable_id,
@@ -988,8 +983,44 @@ def create_http_parquet_builder_task(
             # alongside the attempt rather than having to re-derive it.
             "variant_basis": variant_basis,
             "override": override,
-        }
-    ).encode()
+        },
+        size=size,
+        label=dataset_stable_id,
+        require_queue=require_queue,
+    )
+
+
+def create_http_parquet_builder_user_task(
+    user_task_id: str,
+    size: Optional["Size"] = None,
+    variant_basis: Optional[str] = None,
+) -> None:
+    """
+    Create a task to convert a user's dataset to Parquet, for the user task `user_task_id`.
+
+    Same queues and workers as `create_http_parquet_builder_task`. Unlike it, a missing
+    queue raises: the caller has already recorded the task as triggered, and a user's
+    dataset has no operator to start it by hand.
+    """
+    _enqueue_parquet_build(
+        {"user_task_id": user_task_id, "variant_basis": variant_basis},
+        size=size,
+        label=f"user task {user_task_id}",
+        require_queue=True,
+    )
+
+
+def _enqueue_parquet_build(
+    body: dict, size: Optional["Size"], label: str, require_queue: bool
+) -> None:
+    from google.cloud import tasks_v2
+    from google.protobuf import timestamp_pb2
+    from shared.common.gcp_utils import create_http_task_with_name
+    from shared.helpers.sizing import LARGEST, function_name, queue_env_var
+    import json
+
+    size = size or LARGEST
+
     queue_env = queue_env_var(PARQUET_QUEUE_PREFIX, size)
     queue_name = os.getenv(queue_env)
     project_id = os.getenv("PROJECT_ID")
@@ -997,26 +1028,27 @@ def create_http_parquet_builder_task(
     gcp_env = os.getenv("ENVIRONMENT")
 
     if not queue_name:
+        if require_queue:
+            raise RuntimeError(f"{queue_env} is not set; cannot queue {label}")
         logging.warning(
-            "%s is not set; skipping parquet build task for %s",
-            queue_env,
-            dataset_stable_id,
+            "%s is not set; skipping parquet build task for %s", queue_env, label
         )
         return
 
+    client = tasks_v2.CloudTasksClient()
     proto_time = timestamp_pb2.Timestamp()
     proto_time.GetCurrentTime()
     target = function_name(PARQUET_BUILDER_BASE, size, gcp_env)
 
     logging.info(
         "Enqueuing parquet build for %s on the %s worker (%s)",
-        dataset_stable_id,
+        label,
         size.value,
         target,
     )
     create_http_task_with_name(
         client=client,
-        body=body,
+        body=json.dumps(body).encode(),
         url=f"https://{gcp_region}-{project_id}.cloudfunctions.net/{target}",
         project_id=project_id,
         gcp_region=gcp_region,

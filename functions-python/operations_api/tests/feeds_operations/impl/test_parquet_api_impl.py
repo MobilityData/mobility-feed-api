@@ -187,6 +187,16 @@ class TestStatus(ParquetStateTestCase):
         self.assertEqual(state.status, "failed")
         self.assertEqual(state.message, "Conversion ran out of memory")
 
+    def test_a_failure_being_retried_is_preparing(self):
+        """The builder re-queued it on a larger worker; generating again would race it."""
+        self.tracker.get_entity.return_value = _row(
+            "failed", {"final": False}, error_message="Memory limit exceeded"
+        )
+
+        self.assertEqual(self.status().status, "preparing")
+        self.generate()
+        self.enqueue.assert_not_called()
+
     def test_failed_without_a_reason_still_says_something(self):
         self.tracker.get_entity.return_value = _row("failed", error_message=None)
 
