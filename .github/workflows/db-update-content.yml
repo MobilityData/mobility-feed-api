@@ -122,7 +122,7 @@ jobs:
         echo "ENVIRONMENT=${{ inputs.ENVIRONMENT }}" >> config/.env.local
 
     - name: Load secrets from 1Password
-      uses: 1password/load-secrets-action@v4
+      uses: 1password/load-secrets-action@v5
       with:
         export-env: true # Export loaded secrets as environment variables
       env:
@@ -221,7 +221,7 @@ jobs:
 
       - name: Load secrets from 1Password
         id: onepw_secrets
-        uses: 1password/load-secrets-action@v4
+        uses: 1password/load-secrets-action@v5
         with:
           export-env: true # Export loaded secrets as environment variables
         env:

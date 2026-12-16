@@ -335,7 +335,7 @@ jobs:
           echo "BREVO_API_ANNOUNCEMENTS_LIST_ID=${{ inputs.BREVO_API_ANNOUNCEMENTS_LIST_ID }}" >> $GITHUB_ENV
 
       - name: Load secret from 1Password
-        uses: 1password/load-secrets-action@v4
+        uses: 1password/load-secrets-action@v5
         with:
           export-env: true
         env:
@@ -346,7 +346,7 @@ jobs:
 
       - name: Load website revalidation secret from 1Password
         if: ${{ inputs.WEB_APP_REVALIDATE_SECRET_1PASSWORD != '' }}
-        uses: 1password/load-secrets-action@v4
+        uses: 1password/load-secrets-action@v5
         with:
           export-env: true
         env:
