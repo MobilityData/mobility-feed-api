@@ -29,6 +29,7 @@ from feeds_gen.apis.locations_api import router as LocationsApiRouter
 from user_service_gen.apis.users_api import router as UsersApiRouter
 from user_service_gen.apis.notifications_api import router as NotificationsApiRouter
 from user_service_gen.apis.subscriptions_api import router as SubscriptionsApiRouter
+from user_service_gen.apis.feature_flags_api import router as FeatureFlagsApiRouter
 from garage_gen.apis.garage_api import router as GarageApiRouter
 from garage.impl.garage_access import require_garage_access
 
@@ -70,6 +71,7 @@ app.include_router(LocationsApiRouter)
 app.include_router(offload_blocking_routes(UsersApiRouter))
 app.include_router(offload_blocking_routes(NotificationsApiRouter))
 app.include_router(offload_blocking_routes(SubscriptionsApiRouter))
+app.include_router(offload_blocking_routes(FeatureFlagsApiRouter))
 # The Garage routes are offloaded for the same reason, and are all restricted to users holding the Garage
 # feature flag (GARAGE_FEATURE_FLAG_ID).
 app.include_router(
