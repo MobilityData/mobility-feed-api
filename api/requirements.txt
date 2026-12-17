@@ -5,7 +5,7 @@ async-generator==1.10
 certifi==2026.10.18
 chardet==4.0.0
 click==8.0.2
-dnspython==2.6.1
+dnspython==2.9.2
 email-validator==2.0.0
 fastapi==0.165.0
 # fastapi 0.165 calls opentelemetry._logs.get_logger positionally, which 1.46 made keyword-only.
