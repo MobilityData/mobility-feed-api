@@ -117,4 +117,7 @@ its measurement again.
   Parquet builder's tiers and thresholds.
 - [`parquet_builder/README.md`](../../functions-python/parquet_builder/README.md#worker-sizes):
   measured numbers and the reasoning behind each tier.
+- [`helpers/validator_policy.py`](../../functions-python/helpers/validator_policy.py) and
+  [`gtfs_validator_worker/README.md`](../../functions-python/gtfs_validator_worker/README.md#worker-sizes):
+  the GTFS validator's tiers and measurements.
 - Attempts and claims: [Task execution tracking](task-execution-tracking.md).

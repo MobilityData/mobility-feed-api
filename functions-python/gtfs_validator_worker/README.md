@@ -1,0 +1,45 @@
+# GTFS validator worker
+
+**Patterns used:** [T-shirt sizing](../../docs/building-blocks/tshirt-sizing.md), [Task execution tracking](../../docs/building-blocks/task-execution-tracking.md), [Per-feed configuration](../../docs/building-blocks/README.md#per-feed-configuration)
+
+Runs the gtfs-validator CLI on one stored dataset and publishes its reports. A container on
+Cloud Run, as `gtfs-validator-{s,m,l}-<env>`, each fed by its own Cloud Tasks queue.
+
+## Usage
+
+`POST /tasks/validate-dataset`:
+
+```json
+{"feed_id": "mdb-1", "dataset_id": "mdb-1-202601010000", "bypass_db_update": false}
+```
+
+Writes `report_<version>.json`, `report_<version>.html` and `system_errors_<version>.json`
+to `gs://<DATASETS_BUCKET_NAME>/<feed>/<dataset>/`, then queues `process-validation-report`.
+Skips datasets that already have `report_<version>.json`. Always answers 200: failures are
+recorded in `task_execution_attempt` (`task_name` `gtfs_validation`, `run_id` the version).
+
+`GET /version` returns the validator version. `GET /health` returns ok.
+
+## Worker sizes
+
+Routed by the dataset's total uncompressed size.
+
+| Size | Memory | JVM heap | Takes |
+|---|---|---|---|
+| s | 2Gi | 768MiB | under 600MB |
+| m | 8Gi | 6GiB | 600MB to 1GB |
+| l | 16Gi | 12.5GiB | 1GB and over |
+
+- Out of memory or disk: the worker saves a `gtfs_validator/size` override one size up and
+  re-queues the run there.
+- After 3 runs whose peak RSS and size are both under 60% of the smaller size's heap and
+  bound, the override moves back down.
+- Heap follows trip count more than bytes. On dev, feeds up to 596MB fit s at 55-91% of the
+  heap; a 1.4GB feed failed on s and used 1.8GiB on m.
+- Change sizes in [`helpers/validator_policy.py`](../helpers/validator_policy.py) and
+  `gtfs_validator_sizes` in `infra/functions-python/main.tf` together.
+
+## Validator version
+
+The jar is the GitHub release asset, pinned by URL and sha256 in the `Dockerfile`. The worker
+refuses a `-SNAPSHOT` jar, so reports are only published for released versions.
