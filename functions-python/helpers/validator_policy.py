@@ -26,7 +26,7 @@ reports, which is why it stays small on every rung.
 reserve), compared against the JVM's peak RSS when deciding a feed can move down. The
 JVM reserves far more address space than it uses, so its VMS says nothing about fit.
 
-The numbers are a starting point and are replaced by dev measurements before rollout.
+The S bound comes from dev measurements; M and L are still a starting point.
 They must match `local.gtfs_validator_sizes` in infra/functions-python/main.tf.
 """
 
@@ -39,8 +39,10 @@ MIB = 1024**2
 MEASURE = Measure.TOTAL
 
 SIZE_TIERS = (
-    # 2Gi memory, 512Mi volume, 768Mi non-heap
-    Tier(size=Size.S, max_bytes=150_000_000, vms_budget_bytes=768 * MIB),
+    # 2Gi memory, 512Mi volume, 768Mi non-heap. On dev every feed up to 596MB fit,
+    # at 55-91% of the heap: heap follows trip count more than bytes, and a feed
+    # that does not fit escalates once.
+    Tier(size=Size.S, max_bytes=600_000_000, vms_budget_bytes=768 * MIB),
     # 8Gi memory, 1Gi volume, 1Gi non-heap
     Tier(size=Size.M, max_bytes=1_000_000_000, vms_budget_bytes=6144 * MIB),
     # 16Gi memory, 2Gi volume, 1.5Gi non-heap: the web validator runs on 16Gi today.
