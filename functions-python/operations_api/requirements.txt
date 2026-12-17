@@ -20,7 +20,7 @@ requests==2.33.0
 Rx==1.6.1
 starlette==1.10.0
 typing-extensions==4.16.0
-ujson==5.13.0
+ujson==6.1.0
 urllib3~=2.8.0
 uvicorn
 uvloop==0.19.0
