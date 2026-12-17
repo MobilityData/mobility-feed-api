@@ -388,16 +388,24 @@ def _record_failure(
     run_result = run_result or getattr(error, "run_result", None)
     try:
         tracker.mark_failed(dataset_id, error_message=str(error) or repr(error))
-        escalated_to = _escalate(
-            tracker,
-            db_session,
-            dataset,
-            payload.feed_id,
-            dataset_id,
-            variant,
-            error,
-            payload,
-        )
+        # Before escalating: the bigger worker's claim is refused while this one still
+        # holds the entity, and a failed escalation must not take the failure with it.
+        db_session.commit()
+        try:
+            escalated_to = _escalate(
+                tracker,
+                db_session,
+                dataset,
+                payload.feed_id,
+                dataset_id,
+                variant,
+                error,
+                payload,
+            )
+        except Exception:
+            logging.exception("Could not escalate %s", dataset_id)
+            db_session.rollback()
+            escalated_to = None
         tracker.record_attempt(
             dataset_id,
             status="failed",

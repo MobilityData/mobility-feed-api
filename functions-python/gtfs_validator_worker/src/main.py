@@ -33,7 +33,18 @@ from runtime.version import read_jar_version
 from shared.database.database import with_db_session
 from shared.helpers.logger import init_logger
 
-init_logger()
+
+def _init_logging() -> None:
+    init_logger()
+    # basicConfig's plain handler repeats every line the Cloud Logging handler writes.
+    root = logging.getLogger()
+    if len(root.handlers) > 1:
+        root.handlers = [
+            h for h in root.handlers if type(h) is not logging.StreamHandler
+        ]
+
+
+_init_logging()
 
 app = FastAPI(title="GTFS validation worker")
 
@@ -42,9 +53,11 @@ app = FastAPI(title="GTFS validation worker")
 def get_runtime() -> ValidatorRuntime:
     jar_path = os.getenv("VALIDATOR_JAR", "/opt/gtfs-validator/gtfs-validator-cli.jar")
     volume_path = os.getenv("VALIDATOR_WORKDIR", "/tmp/in-memory")
+    version = read_jar_version(jar_path)
+    logging.info("GTFS validator %s from %s", version, jar_path)
     return ValidatorRuntime(
         jar_path=jar_path,
-        version=read_jar_version(jar_path),
+        version=version,
         volume_path=volume_path,
         budget=compute_heap_budget(volume_path),
         # Under the 1800s request timeout, leaving time to download and upload.

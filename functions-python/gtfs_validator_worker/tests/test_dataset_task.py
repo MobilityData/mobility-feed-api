@@ -218,3 +218,62 @@ def test_other_failure_does_not_escalate(env, runtime, tracker):
     assert result["status"] == "error"
     requeue.assert_not_called()
     assert tracker.record_attempt.call_args.kwargs["failure_kind"] == "other"
+
+
+def _oom_run(runtime, record_override, session):
+    feed = SimpleNamespace(id="f", stable_id=FEED)
+    dataset = SimpleNamespace(feed=feed, stable_id=DATASET)
+
+    def oom(**kwargs):
+        raise MemoryError("JVM heap exhausted (exit 3)")
+
+    client, runner, report_task, validator_task, _ = _patches(FakeBucket(), oom)
+    with client as client_cls, runner, report_task, validator_task as requeue:
+        client_cls.return_value.get_bucket.return_value = FakeBucket()
+        with patch.object(
+            dataset_task, "_dataset_row", return_value=dataset
+        ), patch.object(
+            dataset_task, "measure_dataset", return_value=(1, "")
+        ), patch.object(
+            dataset_task, "size_override", return_value=Override()
+        ), patch.object(
+            dataset_task, "record_size_override", side_effect=record_override
+        ):
+            result = validate_dataset(DatasetTask(FEED, DATASET), runtime, session)
+    return result, requeue
+
+
+def test_failure_is_committed_before_the_bigger_worker_is_queued(env, runtime, tracker):
+    calls = []
+    session = MagicMock()
+    session.commit.side_effect = lambda: calls.append("commit")
+    tracker.mark_failed.side_effect = lambda *a, **k: calls.append("mark_failed")
+
+    def record(*args, **kwargs):
+        calls.append("override")
+
+    _, requeue = _oom_run(runtime, record, session)
+
+    requeue.assert_called_once()
+    failed = calls.index("mark_failed")
+    assert calls[failed + 1] == "commit"
+    assert calls.index("override") > failed + 1
+
+
+def test_a_failed_escalation_still_records_the_failure(env, runtime, tracker):
+    session = MagicMock()
+
+    def record(*args, **kwargs):
+        raise RuntimeError("config_key missing")
+
+    result, requeue = _oom_run(runtime, record, session)
+
+    assert result["status"] == "error"
+    requeue.assert_not_called()
+    tracker.mark_failed.assert_called_once()
+    attempt = tracker.record_attempt.call_args.kwargs
+    assert attempt["status"] == "failed"
+    assert attempt["escalated_to"] is None
+    assert attempt["failure_kind"] == "resource_memory"
+    session.rollback.assert_called()
+    assert session.method_calls[-1] == ("commit", (), {})
