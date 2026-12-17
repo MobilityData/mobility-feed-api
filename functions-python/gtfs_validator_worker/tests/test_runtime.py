@@ -55,6 +55,10 @@ if mode == "disk":
 if mode == "crash":
     print("something else broke")
     sys.exit(1)
+if mode == "partial":
+    (out / "report.json").write_text("{{}}")
+    print("could not write the HTML report")
+    sys.exit(1)
 for name in ("report.json", "report.html", "system_errors.json"):
     (out / name).write_text("{{}}")
 """
@@ -199,6 +203,11 @@ def test_the_deadline_stops_the_jvm(tmp_path):
 def test_other_failure(tmp_path):
     with pytest.raises(ValidatorFailed):
         _run(tmp_path, "crash")
+
+
+def test_non_zero_exit_with_a_report_is_a_failure(tmp_path):
+    with pytest.raises(ValidatorFailed, match="exited with 1:"):
+        _run(tmp_path, "partial")
 
 
 def test_ticks_while_running(tmp_path):

@@ -141,11 +141,11 @@ def _raise_for_failure(exit_code: int, log_tail: str, output_dir: Path) -> None:
         raise MemoryError("JVM killed by the kernel, likely out of container memory")
     if "no space left on device" in lowered:
         raise OSError(errno.ENOSPC, "Volume full while validating")
-    if not (output_dir / REPORT_JSON).exists():
-        raise ValidatorFailed(
-            f"Validator exited with {exit_code} and no {REPORT_JSON}: "
-            f"{log_tail[-2000:]}"
-        )
+    # A report written before a non-zero exit may be partial, so it is never published.
+    missing = "" if (output_dir / REPORT_JSON).exists() else f" and no {REPORT_JSON}"
+    raise ValidatorFailed(
+        f"Validator exited with {exit_code}{missing}: {log_tail[-2000:]}"
+    )
 
 
 def run_validator(
