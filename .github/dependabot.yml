@@ -1,0 +1,116 @@
+# Dependabot version updates.
+# Docs: https://docs.github.com/code-security/dependabot/working-with-dependabot/dependabot-options-reference
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directories:
+      - "/api"
+      - "/functions-python"
+      - "/functions-python/*"
+      - "/integration-tests"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      # Minor and patch bumps in a single PR; major bumps stay as individual PRs.
+      pip-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
+      # One PR per major across all directories, not one per directory.
+      pip-major:
+        applies-to: version-updates
+        update-types:
+          - "major"
+        group-by: dependency-name
+
+  - package-ecosystem: "npm"
+    directory: "/functions"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      npm-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
+
+  - package-ecosystem: "docker"
+    directories:
+      - "/api"
+      - "/scripts/local_docker"
+      - "/functions-python/gtfs_validator_worker"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      docker-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
+        # A gtfs-validator bump re-validates every feed once deployed: its own PR.
+        exclude-patterns:
+          - "*gtfs-validator"
+    ignore:
+      # PR checks run on Python 3.11 and never build these images.
+      - dependency-name: "python"
+        versions: [">= 3.12"]
+
+  - package-ecosystem: "docker-compose"
+    directories:
+      - "/"
+      - "/api"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      docker-compose:
+        patterns:
+          - "*"
+    ignore:
+      # Must match production's Postgres major; local ./data does not survive a major bump.
+      - dependency-name: "postgis/postgis"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: "terraform"
+    directories:
+      # Root modules only: their lock files pin the providers.
+      - "/infra"
+      - "/infra/batch"
+      - "/infra/postgresql"
+      - "/infra/terraform-init"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      terraform-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
+
+  - package-ecosystem: "github-actions"
+    directories:
+      - "/"
+      - "/.github/actions/*"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "ci(deps)"
+    groups:
+      # PR checks only run actions/*; third-party actions run in deploys, so each gets its own PR.
+      github-actions:
+        patterns:
+          - "actions/*"

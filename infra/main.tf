@@ -18,6 +18,12 @@
 terraform {
   backend "gcs" {
   }
+  required_providers {
+    google = {
+      source  = "hashicorp/google"
+      version = "5.34.0"
+    }
+  }
 }
 
 # This make the google project information accessible only keeping the project_id as a parameter in the previous provider resource
