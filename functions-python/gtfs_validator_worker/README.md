@@ -15,6 +15,8 @@ Cloud Run, as `gtfs-validator-{s,m,l}-<env>`, each fed by its own Cloud Tasks qu
 
 Writes `report_<version>.json`, `report_<version>.html` and `system_errors_<version>.json`
 to `gs://<DATASETS_BUCKET_NAME>/<feed>/<dataset>/`, then queues `process-validation-report`.
+When the validator exits with an error (an unreadable archive, for example), only
+`system_errors_<version>.json` is published and nothing is queued, as the workflow does.
 Skips datasets that already have `report_<version>.json`. Always answers 200: failures are
 recorded in `task_execution_attempt` (`task_name` `gtfs_validation`, `run_id` the version).
 

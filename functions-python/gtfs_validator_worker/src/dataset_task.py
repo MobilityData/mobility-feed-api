@@ -36,6 +36,8 @@ from runtime.cli_runner import (
     REPORT_HTML,
     REPORT_JSON,
     SYSTEM_ERRORS,
+    ValidatorFailed,
+    ValidatorTimeout,
     run_validator,
 )
 from shared.database_gen.sqlacodegen_models import Gtfsdataset, TaskExecutionAttempt
@@ -119,6 +121,18 @@ def _publish(bucket, prefix: str, files: dict, version: str) -> list:
         blob.upload_from_filename(str(path), predefined_acl="publicRead")
         published.append(blob.name)
     return published
+
+
+def _publish_system_errors(bucket, prefix: str, error, version: str) -> None:
+    """Publish only system_errors for a run the validator could not finish, as the
+    workflow does: a report from such a run would read as a feed with no notices."""
+    files = getattr(getattr(error, "run_result", None), "files", None) or {}
+    if SYSTEM_ERRORS not in files:
+        return
+    try:
+        _publish(bucket, prefix, {SYSTEM_ERRORS: files[SYSTEM_ERRORS]}, version)
+    except Exception:
+        logging.exception("Could not publish the system errors of %s", prefix)
 
 
 def _dataset_row(db_session, dataset_id: str):
@@ -317,16 +331,22 @@ def validate_dataset(
             workdir = Path(workdir_name)
             archive = workdir / f"{dataset_id}.zip"
             bucket.blob(f"{prefix}/{dataset_id}.zip").download_to_filename(str(archive))
-            run_result = run_validator(
-                jar_path=runtime.jar_path,
-                version=version,
-                input_path=archive,
-                work_dir=workdir,
-                volume_path=runtime.volume_path,
-                heap_bytes=runtime.budget.heap_bytes,
-                on_tick=heartbeat,
-                deadline_seconds=runtime.deadline_seconds,
-            )
+            try:
+                run_result = run_validator(
+                    jar_path=runtime.jar_path,
+                    version=version,
+                    input_path=archive,
+                    work_dir=workdir,
+                    volume_path=runtime.volume_path,
+                    heap_bytes=runtime.budget.heap_bytes,
+                    on_tick=heartbeat,
+                    deadline_seconds=runtime.deadline_seconds,
+                )
+            except ValidatorFailed as error:
+                # A killed JVM leaves no account worth publishing.
+                if not isinstance(error, ValidatorTimeout):
+                    _publish_system_errors(bucket, prefix, error, version)
+                raise
             # The archive is no longer needed; free the volume before uploading.
             archive.unlink(missing_ok=True)
             published = _publish(bucket, prefix, run_result.files, version)

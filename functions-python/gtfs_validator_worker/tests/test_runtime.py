@@ -55,6 +55,10 @@ if mode == "disk":
 if mode == "crash":
     print("something else broke")
     sys.exit(1)
+if mode == "unreadable":
+    for name in ("report.json", "report.html", "system_errors.json"):
+        (out / name).write_text("{{}}")
+    sys.exit(255)
 if mode == "partial":
     (out / "report.json").write_text("{{}}")
     print("could not write the HTML report")
@@ -200,6 +204,24 @@ def test_the_deadline_stops_the_jvm(tmp_path):
     assert classify_failure(raised.value).value == "other"
 
 
+def test_the_deadline_does_not_wait_for_the_next_tick(tmp_path):
+    body = "import time\ntime.sleep(30)\n"
+    started = __import__("time").monotonic()
+    with patch.object(cli_runner, "build_command", _script_command(tmp_path, body)):
+        with pytest.raises(ValidatorTimeout):
+            run_validator(
+                "unused.jar",
+                "9.0.1",
+                tmp_path / "f.zip",
+                tmp_path / "w",
+                str(tmp_path),
+                None,
+                tick_seconds=20,
+                deadline_seconds=0.5,
+            )
+    assert __import__("time").monotonic() - started < 10
+
+
 def test_other_failure(tmp_path):
     with pytest.raises(ValidatorFailed):
         _run(tmp_path, "crash")
@@ -208,6 +230,12 @@ def test_other_failure(tmp_path):
 def test_non_zero_exit_with_a_report_is_a_failure(tmp_path):
     with pytest.raises(ValidatorFailed, match="exited with 1:"):
         _run(tmp_path, "partial")
+
+
+def test_a_failure_carries_the_files_it_wrote(tmp_path):
+    with pytest.raises(ValidatorFailed) as raised:
+        _run(tmp_path, "unreadable")
+    assert "system_errors.json" in raised.value.run_result.files
 
 
 def test_ticks_while_running(tmp_path):

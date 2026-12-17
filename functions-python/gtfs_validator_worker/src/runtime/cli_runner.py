@@ -182,12 +182,16 @@ def run_validator(
         memory = MemorySampler(pid=process.pid).start()
         try:
             while True:
+                wait = tick_seconds
+                if deadline_seconds is not None:
+                    remaining = deadline_seconds - (time.monotonic() - started)
+                    wait = max(0.0, min(tick_seconds, remaining))
                 try:
-                    exit_code = process.wait(timeout=tick_seconds)
+                    exit_code = process.wait(timeout=wait)
                     break
                 except subprocess.TimeoutExpired:
                     elapsed = time.monotonic() - started
-                    if deadline_seconds is not None and elapsed > deadline_seconds:
+                    if deadline_seconds is not None and elapsed >= deadline_seconds:
                         raise ValidatorTimeout(
                             f"Validation stopped after {elapsed:.0f}s"
                         )
@@ -209,6 +213,9 @@ def run_validator(
         peak_vms_bytes=peaks.get("peak_vms_bytes"),
         peak_volume_bytes=peak_volume,
     )
+    result.files = {
+        name: output_dir / name for name in OUTPUT_FILES if (output_dir / name).exists()
+    }
     if exit_code != 0 or not (output_dir / REPORT_JSON).exists():
         try:
             _raise_for_failure(exit_code, _tail(log_path), output_dir)
@@ -216,8 +223,4 @@ def run_validator(
             # The peaks matter most for a failed run: they show how far it got.
             error.run_result = result
             raise
-
-    result.files = {
-        name: output_dir / name for name in OUTPUT_FILES if (output_dir / name).exists()
-    }
     return result

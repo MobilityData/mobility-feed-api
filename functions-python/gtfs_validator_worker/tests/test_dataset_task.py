@@ -277,3 +277,29 @@ def test_a_failed_escalation_still_records_the_failure(env, runtime, tracker):
     assert attempt["failure_kind"] == "resource_memory"
     session.rollback.assert_called()
     assert session.method_calls[-1] == ("commit", (), {})
+
+
+def _unreadable(**kwargs):
+    from runtime.cli_runner import ValidatorFailed
+
+    out = kwargs["work_dir"] / "output"
+    out.mkdir(parents=True, exist_ok=True)
+    files = {}
+    for name in ("report.json", "report.html", "system_errors.json"):
+        (out / name).write_text("{}")
+        files[name] = out / name
+    error = ValidatorFailed("Validator exited with 255: not a ZIP archive")
+    error.run_result = RunResult(version=VERSION, output_dir=out, files=files)
+    raise error
+
+
+def test_a_failed_run_publishes_only_its_system_errors(env, runtime, tracker):
+    bucket = FakeBucket()
+    result, report, requeue = _call(
+        bucket, runtime, DatasetTask(FEED, DATASET), run=_unreadable
+    )
+    assert result["status"] == "error"
+    assert list(bucket.uploaded) == [f"{FEED}/{DATASET}/system_errors_{VERSION}.json"]
+    report.assert_not_called()
+    requeue.assert_not_called()
+    assert tracker.record_attempt.call_args.kwargs["status"] == "failed"
