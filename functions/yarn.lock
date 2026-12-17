@@ -4674,10 +4674,10 @@ google-auth-library@^10.5.0:
     google-logging-utils "1.1.3"
     jws "^4.0.0"
 
-google-auth-library@^11.0.0, google-auth-library@^11.3.1, google-auth-library@^11.3.4:
-  version "11.3.4"
-  resolved "https://registry.yarnpkg.com/google-auth-library/-/google-auth-library-11.3.4.tgz#4feb24f095b478290c210644ff32aadbd7e243b2"
-  integrity sha512-RaYCDoeYIIFTRgH8hesSxqLrmtC2l+DB3cSCS/SN1TPGjI2VpPdJmF3bfRLUn8VvP/4I2Af9fsktw2f9SvVSVg==
+google-auth-library@^11.0.0, google-auth-library@^11.3.1, google-auth-library@^11.3.4, google-auth-library@^11.4.0:
+  version "11.4.0"
+  resolved "https://registry.yarnpkg.com/google-auth-library/-/google-auth-library-11.4.0.tgz#6686f718266ea089d5f253993b116da30c1fd998"
+  integrity sha512-srwp45k3yG3hyZhE/RphOhRyFO5bEW7uSKtDfJ8qBL76bgP7gRO16rFbXAF1yzltPPaPLzSG+irOCrtnMONiQg==
   dependencies:
     base64-js "^1.3.0"
     ecdsa-sig-formatter "^1.0.11"
@@ -4701,7 +4701,7 @@ google-auth-library@^8.0.1, google-auth-library@^8.0.2:
     jws "^4.0.0"
     lru-cache "^6.0.0"
 
-google-auth-library@^9.0.0, google-auth-library@^9.11.0, google-auth-library@^9.15.1:
+google-auth-library@^9.0.0, google-auth-library@^9.11.0:
   version "9.15.1"
   resolved "https://registry.yarnpkg.com/google-auth-library/-/google-auth-library-9.15.1.tgz#0c5d84ed1890b2375f1cd74f03ac7b806b392928"
   integrity sha512-Jb6Z0+nvECVz+2lzSMt9u98UsoakXxA2HGHMCxh+so3n90XgYWkq5dur19JAJV7ONiJY22yBTyJB1TSkvPq9Ng==

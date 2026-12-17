@@ -22,7 +22,7 @@
     "firebase": "^10.9.0",
     "firebase-admin": "^11.8.0",
     "firebase-functions": "^4.3.1",
-    "google-auth-library": "^9.15.1",
+    "google-auth-library": "^11.4.0",
     "google-spreadsheet": "^4.1.2"
   },
   "devDependencies": {
