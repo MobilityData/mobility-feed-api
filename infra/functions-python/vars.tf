@@ -53,6 +53,12 @@ variable "validator_endpoint" {
   default     = "https://stg-gtfs-validator-web-mbzoxaljzq-ue.a.run.app"
 }
 
+variable "gbfs_validator_cloud_run_url" {
+  type        = string
+  description = "Cloud Run URL of the GBFS Validator API, called with an ID token to skip the public edge's rate limit. Empty uses the public hostname."
+  default     = ""
+}
+
 variable "gbfs_bucket_name" {
   type        = string
   description = "Name of the bucket where the GBFS feeds are stored"

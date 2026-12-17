@@ -1,10 +1,12 @@
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import faker
+from requests import RequestException
 
 from gbfs_data_processor import GBFSDataProcessor
+from gbfs_utils import VALIDATOR_URL, VALIDATOR_TIMEOUT_SECONDS, VALIDATOR_USER_AGENT
 from shared.database.database import with_db_session
 from shared.database_gen.sqlacodegen_models import Gbfsfeed
 from test_shared.test_utils.database_utils import (
@@ -47,6 +49,59 @@ def mock_fetch_gbfs_data(url):
     else:
         # Default case: return an empty dictionary
         return {}
+
+
+def vehicle_error(index: int) -> dict:
+    path = f"#/data/vehicles/{index}/is_reserved"
+    return {
+        "keyword": "type",
+        "instancePath": path,
+        "schemaPath": "#/properties/data/properties/vehicles/items/properties/is_reserved",
+        "message": f"{path}: expected type: Boolean, found: Integer",
+    }
+
+
+def validated_file(name, language=None, errors=None, system_errors=None):
+    return {
+        "name": name,
+        "url": f"https://example.com/{language or 'x'}/{name}.json",
+        "version": "2.2",
+        "language": language,
+        "errors": errors or [],
+        "schema": {},
+        "systemErrors": system_errors or [],
+    }
+
+
+VALIDATION_RESULT = {
+    "summary": {
+        "validatorVersion": "3.1.0",
+        "files": [
+            validated_file("gbfs"),
+            validated_file(
+                "gbfs_versions",
+                "en",
+                system_errors=[{"error": "HTTP_ERROR_404", "message": "Not found"}],
+            ),
+            validated_file(
+                "system_information",
+                "en",
+                [
+                    {
+                        "keyword": "required",
+                        "instancePath": "#/data",
+                        "schemaPath": "#/properties/data",
+                        "message": "#/data: required key [rental_apps] not found",
+                    }
+                ],
+            ),
+            validated_file(
+                "vehicle_status", "en", [vehicle_error(0), vehicle_error(1)]
+            ),
+            validated_file("vehicle_status", "fr", [vehicle_error(0)]),
+        ],
+    }
+}
 
 
 def mock_get_request_metadata(*args, **kwargs):
@@ -106,133 +161,7 @@ class TestGbfsDataProcessor(unittest.TestCase):
             mock_cloud_storage_client.return_value.bucket.return_value.blob.return_value
         ).public_url = self.faker.url()
         with patch("logging.info"), patch("logging.error"), patch("logging.warning"):
-            mock_post.return_value.json.return_value = {
-                "summary": {
-                    "validatorVersion": "1.0.13",
-                    "version": {"detected": "2.2", "validated": "2.2"},
-                    "hasErrors": True,
-                    "errorsCount": 5,
-                },
-                "filesSummary": [
-                    {
-                        "required": True,
-                        "exists": True,
-                        "file": "gbfs.json",
-                        "hasErrors": True,
-                        "errorsCount": 2,
-                        "groupedErrors": [],
-                    },
-                    {
-                        "required": False,
-                        "exists": True,
-                        "file": "gbfs_versions.json",
-                        "hasErrors": False,
-                        "errorsCount": 0,
-                        "groupedErrors": [],
-                    },
-                    {
-                        "required": True,
-                        "exists": True,
-                        "file": "system_information.json",
-                        "hasErrors": True,
-                        "errorsCount": 0,
-                        "groupedErrors": [],
-                    },
-                    {
-                        "required": False,
-                        "exists": False,
-                        "file": "vehicle_types.json",
-                        "hasErrors": False,
-                        "errorsCount": 0,
-                        "groupedErrors": [],
-                    },
-                    {
-                        "required": False,
-                        "exists": False,
-                        "file": "station_information.json",
-                        "hasErrors": False,
-                        "errorsCount": 0,
-                        "groupedErrors": [],
-                    },
-                    {
-                        "required": False,
-                        "exists": False,
-                        "file": "station_status.json",
-                        "hasErrors": False,
-                        "errorsCount": 0,
-                        "groupedErrors": [],
-                    },
-                    {
-                        "required": False,
-                        "exists": False,
-                        "file": "free_bike_status.json",
-                        "hasErrors": False,
-                        "errorsCount": 0,
-                        "groupedErrors": [],
-                    },
-                    {
-                        "required": False,
-                        "exists": False,
-                        "file": "system_hours.json",
-                        "hasErrors": False,
-                        "errorsCount": 0,
-                        "groupedErrors": [],
-                    },
-                    {
-                        "required": False,
-                        "exists": False,
-                        "file": "system_calendar.json",
-                        "hasErrors": False,
-                        "errorsCount": 0,
-                        "groupedErrors": [],
-                    },
-                    {
-                        "required": False,
-                        "exists": False,
-                        "file": "system_regions.json",
-                        "hasErrors": False,
-                        "errorsCount": 0,
-                        "groupedErrors": [],
-                    },
-                    {
-                        "required": False,
-                        "exists": True,
-                        "file": "vehicle_status.json",
-                        "hasErrors": True,
-                        "errorsCount": 2,
-                        "groupedErrors": [
-                            {
-                                "keyword": "type",
-                                "message": "must be string",
-                                "schemaPath": "#/properties/data/properties/plans/items/properties/plan_id/type",
-                                "count": 1,
-                            },
-                            {
-                                "keyword": "type",
-                                "message": "must be string",
-                                "schemaPath": "#/properties/data/properties/plans/items/properties/url/type",
-                                "count": 1,
-                            },
-                        ],
-                    },
-                    {
-                        "required": False,
-                        "exists": False,
-                        "file": "system_alerts.json",
-                        "hasErrors": False,
-                        "errorsCount": 0,
-                        "groupedErrors": [],
-                    },
-                    {
-                        "required": False,
-                        "exists": False,
-                        "file": "geofencing_zones.json",
-                        "hasErrors": False,
-                        "errorsCount": 0,
-                        "groupedErrors": [],
-                    },
-                ],
-            }
+            mock_post.return_value.json.return_value = VALIDATION_RESULT
             self.processor.process_gbfs_data(
                 autodiscovery_url, extract_geolocation=True
             )
@@ -252,6 +181,64 @@ class TestGbfsDataProcessor(unittest.TestCase):
                 )
             self.assertIn("2.2", versions)
             self.assertIn("2.1", versions)
+
+            self.assertCountEqual(
+                mock_post.call_args_list,
+                [
+                    call(
+                        VALIDATOR_URL,
+                        json={"feedUrl": url},
+                        headers={"User-Agent": VALIDATOR_USER_AGENT},
+                        timeout=VALIDATOR_TIMEOUT_SECONDS,
+                    )
+                    for url in (
+                        autodiscovery_url,
+                        "https://example.com/2.2/gbfs.json",
+                        "https://example.com/2.1/gbfs.json",
+                    )
+                ],
+            )
+            for gbfs_version in gbfs_feed.gbfsversions:
+                (report,) = gbfs_version.gbfsvalidationreports
+                self.assertEqual(report.validator_version, "3.1.0")
+                # One error repeated in the fr copy is counted once.
+                self.assertEqual(report.total_errors_count, 3)
+                notices = sorted(
+                    (n.gbfs_file, n.schema_path, n.count, n.message)
+                    for n in report.gbfsnotices
+                )
+                self.assertEqual(
+                    notices,
+                    [
+                        (
+                            "system_information",
+                            "#/properties/data",
+                            1,
+                            "required key [rental_apps] not found",
+                        ),
+                        (
+                            "vehicle_status",
+                            "#/properties/data/properties/vehicles/items/properties/is_reserved",
+                            2,
+                            "expected type: Boolean, found: Integer",
+                        ),
+                    ],
+                )
+                features = {e.name for e in gbfs_version.gbfsendpoints if e.is_feature}
+                # gbfs_versions failed to load, so it is not a feature.
+                self.assertEqual(features, {"vehicle_status"})
+
+            # A later run whose validation fails keeps the features found before.
+            mock_post.side_effect = RequestException("validator down")
+            GBFSDataProcessor(
+                stable_id=self.stable_id, feed_id=self.feed_id
+            ).process_gbfs_data(autodiscovery_url, extract_geolocation=False)
+            session.expire_all()
+            for gbfs_version in gbfs_feed.gbfsversions:
+                self.assertEqual(
+                    {e.name for e in gbfs_version.gbfsendpoints if e.is_feature},
+                    {"vehicle_status"},
+                )
 
     @with_db_session(db_url=default_db_url)
     @patch("gbfs_data_processor.create_http_task")
@@ -301,15 +288,52 @@ class TestGbfsDataProcessor(unittest.TestCase):
         ).public_url = self.faker.url()
         with patch("logging.info"), patch("logging.error"), patch("logging.warning"):
             mock_post.return_value.json.return_value = {
-                "summary": {
-                    "validatorVersion": "1.0.13",
-                    "version": {"detected": "2.2", "validated": "2.2"},
-                    "hasErrors": False,
-                    "errorsCount": 0,
-                },
-                "filesSummary": [],
+                "summary": {"validatorVersion": "3.1.0", "files": []}
             }
             self.processor.process_gbfs_data(
                 autodiscovery_url, extract_geolocation=False
             )
         mock_create_http_task.assert_not_called()
+
+    @patch("google.cloud.storage.Client")
+    @patch("requests.post")
+    def test_no_report_when_no_file_could_be_loaded(self, mock_post, mock_storage):
+        from gbfs_utils import GBFSVersion
+
+        self.processor.gbfs_versions = [
+            GBFSVersion("2.2", "https://example.com/2.2/gbfs.json", "autodiscovery")
+        ]
+        mock_post.return_value.json.return_value = {
+            "summary": {
+                "validatorVersion": "3.1.0",
+                "files": [
+                    validated_file(
+                        "gbfs",
+                        system_errors=[
+                            {"error": "CONNECTION_ERROR", "message": "timeout"}
+                        ],
+                    )
+                ],
+            }
+        }
+        self.processor.validate_gbfs_feed_versions()
+        self.assertEqual(self.processor.validation_reports, {})
+        mock_storage.return_value.bucket.return_value.blob.assert_not_called()
+
+    @patch("google.cloud.storage.Client")
+    @patch("requests.post")
+    @patch("gbfs_utils.VALIDATOR_AUDIENCE", "https://validator.run.app")
+    @patch("gbfs_utils.id_token.fetch_id_token")
+    def test_no_validation_without_id_token(
+        self, mock_fetch_id_token, mock_post, mock_storage
+    ):
+        from google.auth.exceptions import DefaultCredentialsError
+        from gbfs_utils import GBFSVersion
+
+        mock_fetch_id_token.side_effect = DefaultCredentialsError("no credentials")
+        self.processor.gbfs_versions = [
+            GBFSVersion("2.2", "https://example.com/2.2/gbfs.json", "autodiscovery")
+        ]
+        self.processor.validate_gbfs_feed_versions()
+        mock_post.assert_not_called()
+        self.assertEqual(self.processor.validation_reports, {})

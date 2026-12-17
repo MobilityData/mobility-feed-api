@@ -15,6 +15,17 @@ from gbfs_utils import (
     fetch_gbfs_data,
     BUCKET_NAME,
     VALIDATOR_URL,
+    VALIDATOR_TIMEOUT_SECONDS,
+    validator_request_headers,
+)
+from google.auth.exceptions import GoogleAuthError
+from gbfs_validation_report import (
+    all_files_have_system_errors,
+    loaded_file_names,
+    notice_groups,
+    result_files,
+    total_errors_count,
+    validator_version,
 )
 import os
 from shared.database_gen.sqlacodegen_models import (
@@ -243,8 +254,9 @@ class GBFSDataProcessor:
 
             gbfs_endpoints = self.gbfs_endpoints.get(gbfs_version_orm.id, [])
             gbfs_endpoints_orm = []
+            # None when the version has no new report: is_feature is then left as it was.
             features = self.validation_reports.get(gbfs_version_orm.id, {}).get(
-                "features", []
+                "features"
             )
             for endpoint in gbfs_endpoints:
                 gbfs_endpoint_orm = self.update_or_create_gbfs_endpoint(
@@ -303,7 +315,7 @@ class GBFSDataProcessor:
         db_session: Session,
         version_id: str,
         endpoint: GBFSEndpoint,
-        features: List[str],
+        features: Optional[List[str]],
     ) -> Gbfsendpoint:
         """Update or create a GBFS endpoint entity."""
         formatted_id = f"{version_id}_{endpoint.name}"
@@ -319,9 +331,10 @@ class GBFSDataProcessor:
                 id=formatted_id, name=endpoint.name, language=endpoint.language
             )
         gbfs_endpoint_orm.url = endpoint.url
-        gbfs_endpoint_orm.is_feature = (
-            endpoint.name in features and endpoint.name in FEATURE_ENDPOINTS
-        )
+        if features is not None:
+            gbfs_endpoint_orm.is_feature = (
+                endpoint.name in features and endpoint.name in FEATURE_ENDPOINTS
+            )
         return gbfs_endpoint_orm
 
     def validate_gbfs_feed_versions(self) -> None:
@@ -331,15 +344,47 @@ class GBFSDataProcessor:
 
         date_time_utc = datetime.utcnow().strftime("%Y%m%d%H%M%S")
 
+        try:
+            headers = validator_request_headers()
+        except GoogleAuthError as e:
+            # Versions and endpoints are still updated, only without new reports.
+            self.logger.error("Could not get an ID token for the validator: %s", e)
+            return
+
         for version in self.gbfs_versions:
-            json_payload = {"url": version.url}
+            json_payload = {"feedUrl": version.url}
             try:
-                response = requests.post(VALIDATOR_URL, json=json_payload)
+                response = requests.post(
+                    VALIDATOR_URL,
+                    json=json_payload,
+                    headers=headers,
+                    timeout=VALIDATOR_TIMEOUT_SECONDS,
+                )
                 response.raise_for_status()
                 json_report_summary = response.json()
-            except RequestException as e:
+            except (RequestException, ValueError) as e:
                 self.logger.error("Validation request failed for %s", version.url)
                 self.logger.error(e)
+                continue
+
+            files = result_files(json_report_summary)
+            if not files:
+                self.logger.error(
+                    "The validator returned no files for %s: %.500s",
+                    version.url,
+                    json_report_summary,
+                )
+                continue
+            if all_files_have_system_errors(files):
+                self.logger.error(
+                    "No file of %s could be loaded by the validator: %s",
+                    version.url,
+                    [
+                        f"{error.get('error')}: {error.get('message')}"
+                        for file in files
+                        for error in file.get("systemErrors") or []
+                    ],
+                )
                 continue
 
             report_summary_blob = bucket.blob(
@@ -354,11 +399,7 @@ class GBFSDataProcessor:
                 "report_summary_url": report_summary_blob.public_url,
                 "json_report_summary": json_report_summary,
                 "validation_time": date_time_utc,
-                "features": [
-                    obj["file"].replace(".json", "")
-                    for obj in json_report_summary.get("filesSummary", [])
-                    if not obj.get("required", True) and obj.get("exists", False)
-                ],
+                "features": loaded_file_names(files),
             }
             self.logger.info(
                 f"Validated GBFS feed version: {version.version} with URL: {version.url}"
@@ -375,10 +416,9 @@ class GBFSDataProcessor:
             self.logger.error("Validation report doesn't exist")
             return None
 
-        validator_version = validation_report_json.get("summary", {}).get(
-            "validatorVersion", None
-        )
-        if validator_version is None or validation_time is None:
+        files = result_files(validation_report_json)
+        report_validator_version = validator_version(validation_report_json)
+        if report_validator_version is None or validation_time is None:
             self.logger.error("Validation version or time not found.")
             return None
 
@@ -387,24 +427,20 @@ class GBFSDataProcessor:
         )
         validation_report = Gbfsvalidationreport(
             id=validation_report_id,
-            validator_version=validator_version,
+            validator_version=report_validator_version,
             report_summary_url=validation_report_url,
-            total_errors_count=validation_report_json.get("summary", {}).get(
-                "errorsCount", 0
-            ),
+            total_errors_count=total_errors_count(files),
         )
         validation_report.gbfsnotices = [
             Gbfsnotice(
-                keyword=error["keyword"],
-                message=error["message"],
-                schema_path=error["schemaPath"],
-                gbfs_file=file_summary["file"],
+                keyword=group.keyword,
+                message=group.message,
+                schema_path=group.schema_path,
+                gbfs_file=group.gbfs_file,
                 validation_report_id=validation_report.id,
-                count=error["count"],
+                count=group.count,
             )
-            for file_summary in validation_report_json.get("filesSummary", [])
-            if file_summary["hasErrors"]
-            for error in file_summary["groupedErrors"]
+            for group in notice_groups(files)
         ]
         return validation_report
 
