@@ -62,6 +62,13 @@ def test_missing_body_is_422(user_context):
     assert error.value.status_code == 422
 
 
+def test_update_request_is_422(user_context):
+    with pytest.raises(HTTPException) as error:
+        FeedRequestsApiImpl().create_feed_request(make_gtfs_request(request_type="update", current_stable_id="mdb-1"))
+    assert error.value.status_code == 422
+    assert "not supported" in error.value.detail
+
+
 @patch(f"{IMPL}.notify_feed_request_slack")
 @patch.object(FeedRequestsApiImpl, "_store_feed_request")
 def test_invalid_request_is_422_and_nothing_stored(mock_store, mock_slack, user_context):
