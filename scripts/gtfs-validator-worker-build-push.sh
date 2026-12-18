@@ -16,7 +16,7 @@
 #
 # Builds the GTFS validation worker image and pushes it to Artifact Registry as
 # <region>-docker.pkg.dev/<project_id>/<repo_name>/gtfs-validator-worker:<version>
-# The validator jar comes from the image pinned in the worker's Dockerfile.
+# The validator jar is the release pinned in the worker's Dockerfile.
 #
 # Usage: gtfs-validator-worker-build-push.sh -project_id <id> -region <region> -repo_name <repo> -version <version>
 

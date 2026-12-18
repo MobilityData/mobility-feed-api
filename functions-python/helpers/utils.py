@@ -1097,12 +1097,7 @@ def create_http_gtfs_validator_task(
     queue_env = queue_env_var(QUEUE_PREFIX, size)
     queue_name = os.getenv(queue_env)
     if not queue_name:
-        logging.warning(
-            "%s is not set; skipping validation task for %s",
-            queue_env,
-            dataset_stable_id,
-        )
-        return
+        raise RuntimeError(f"{queue_env} is not set")
 
     body = json.dumps(
         {

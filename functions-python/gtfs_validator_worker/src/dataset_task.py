@@ -113,7 +113,11 @@ def _reports_exist(bucket, prefix: str, version: str) -> bool:
 
 def _publish(bucket, prefix: str, files: dict, version: str) -> list:
     published = []
-    for source_name, target_name in report_names(version).items():
+    # report.json last: its presence is what says the reports are there.
+    names = sorted(
+        report_names(version).items(), key=lambda item: item[0] == REPORT_JSON
+    )
+    for source_name, target_name in names:
         path = files.get(source_name)
         if path is None:
             continue
@@ -384,8 +388,8 @@ def validate_dataset(
         try:
             create_http_process_validation_report_task(feed_id, dataset_id, version)
         except Exception as error:
-            # The reports are published and the attempt recorded; only the DB update
-            # is missing. The row stays claimed, so the lease sweep can pick it up.
+            # The reports are published and the attempt recorded; only the DB update is
+            # missing. Re-queuing the dataset skips validation and queues it again.
             logging.exception("Could not queue process-validation-report")
             return {"status": "error", "dataset": dataset_id, "error": repr(error)}
     return {"status": "success", "dataset": dataset_id, "reports": published}

@@ -17,7 +17,7 @@ Writes `report_<version>.json`, `report_<version>.html` and `system_errors_<vers
 to `gs://<DATASETS_BUCKET_NAME>/<feed>/<dataset>/`, then queues `process-validation-report`.
 When the validator exits with an error (an unreadable archive, for example), only
 `system_errors_<version>.json` is published and nothing is queued, as the workflow does.
-Skips datasets that already have `report_<version>.json`. Always answers 200: failures are
+Skips datasets that already have all three files. Always answers 200: failures are
 recorded in `task_execution_attempt` (`task_name` `gtfs_validation`, `run_id` the version).
 
 `GET /version` returns the validator version. `GET /health` returns ok.

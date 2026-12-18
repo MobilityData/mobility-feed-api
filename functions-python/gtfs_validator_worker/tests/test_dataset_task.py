@@ -128,6 +128,7 @@ def test_publishes_reports_and_hands_off(env, runtime, tracker):
         f"{FEED}/{DATASET}/report_{VERSION}.html": "publicRead",
         f"{FEED}/{DATASET}/system_errors_{VERSION}.json": "publicRead",
     }
+    assert list(bucket.uploaded)[-1].endswith(f"report_{VERSION}.json")
     report.assert_called_once_with(FEED, DATASET, VERSION)
     # process-validation-report marks the dataset completed, not the worker.
     tracker.mark_completed.assert_not_called()

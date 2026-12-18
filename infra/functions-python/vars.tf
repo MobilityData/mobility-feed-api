@@ -223,5 +223,5 @@ variable "docker_repository_name" {
 
 variable "image_version" {
   type        = string
-  description = "Version the deploy tagged its images with; the worker tag adds the validator version"
+  description = "Version the deploy tagged its images with, used as the worker image tag"
 }
