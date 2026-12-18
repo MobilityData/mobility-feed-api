@@ -22,6 +22,7 @@ from fastapi import Depends, FastAPI
 
 from feeds_gen.apis.datasets_api import router as DatasetsApiRouter
 from feeds_gen.apis.feeds_api import router as FeedsApiRouter
+from feeds_gen.apis.feed_requests_api import router as FeedRequestsApiRouter
 from feeds_gen.apis.metadata_api import router as MetadataApiRouter
 from feeds_gen.apis.search_api import router as SearchApiRouter
 from feeds_gen.apis.licenses_api import router as LicensesApiRouter
@@ -65,6 +66,7 @@ app.include_router(MetadataApiRouter)
 app.include_router(SearchApiRouter)
 app.include_router(LicensesApiRouter)
 app.include_router(LocationsApiRouter)
+app.include_router(offload_blocking_routes(FeedRequestsApiRouter))
 # The user-service routes are generated as ``async def`` but call blocking
 # synchronous impls (database + Brevo HTTP). Offload them to the threadpool so a
 # slow Brevo call cannot freeze the event loop for every other request.

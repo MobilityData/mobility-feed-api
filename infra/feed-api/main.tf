@@ -34,7 +34,16 @@ locals {
     "BREVO_API_KEY" = {
       secret_id = "${var.environment}_BREVO_API_KEY"
     }
+    "FEED_REQUEST_GITHUB_TOKEN" = {
+      secret_id = "${var.environment}_FEED_REQUEST_GITHUB_TOKEN"
+    }
+    "FEED_REQUEST_SLACK_WEBHOOK_URL" = {
+      secret_id = "${var.environment}_FEED_REQUEST_SLACK_WEBHOOK_URL"
+    }
   }
+  # GitHub repository where feed requests open issues. prod points to catalogs
+  # repository; other environments use a sandbox
+  feed_request_github_repo = lower(var.environment) == "prod" ? "MobilityData/mobility-database-catalogs" : "ianktc/sandbox"
   #  DEV and QA use the vpc connector
   vpc_connector_name = lower(var.environment) == "dev" ? "vpc-connector-qa" : "vpc-connector-${lower(var.environment)}"
   vpc_connector_project = lower(var.environment) == "dev" ? "mobility-feeds-qa" : var.project_id
@@ -154,6 +163,35 @@ resource "google_cloud_run_v2_service" "mobility-feed-api" {
       env {
         name  = "PARQUET_BUILD_REQUESTS_TOPIC"
         value = google_pubsub_topic.parquet_build_requests.id
+        name = "FEED_REQUEST_GITHUB_TOKEN"
+        value_source {
+          secret_key_ref {
+            secret = "${upper(var.environment)}_FEED_REQUEST_GITHUB_TOKEN"
+            version = "latest"
+          }
+        }
+      }
+      env {
+        name = "FEED_REQUEST_GITHUB_TOKEN"
+        value_source {
+          secret_key_ref {
+            secret = "${upper(var.environment)}_FEED_REQUEST_GITHUB_TOKEN"
+            version = "latest"
+          }
+        }
+      }
+      env {
+        name = "FEED_REQUEST_SLACK_WEBHOOK_URL"
+        value_source {
+          secret_key_ref {
+            secret = "${upper(var.environment)}_FEED_REQUEST_SLACK_WEBHOOK_URL"
+            version = "latest"
+          }
+        }
+      }
+      env {
+        name = "FEED_REQUEST_GITHUB_REPO"
+        value = local.feed_request_github_repo
       }
       resources {
         limits = {
