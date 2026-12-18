@@ -60,10 +60,70 @@ def test_create_feed_request_without_user_is_401(client: TestClient, user_header
         {"producer_url": None},
         {"location": {"country_code": "ZZ"}},
         {"license_url": None},
-        {"request_type": "update", "feed_id": "mdb-1"},
+        {"provider": None},
+        {"location": None},
     ],
 )
 def test_create_feed_request_invalid_body_is_422(client: TestClient, user_headers, overrides):
     body = {key: value for key, value in {**VALID_BODY, **overrides}.items() if value is not None}
     response = client.request("POST", "/v1/feeds/requests", headers=user_headers, json=body)
     assert response.status_code == 422, response.text
+
+
+UPDATE_BODY = {
+    "request_type": "update",
+    "current_stable_id": "mdb-1",
+    "data_type": "gtfs",
+    "producer_url": "https://example.com/new-gtfs.zip",
+    "current_feed_url": "https://example.com/old-gtfs.zip",
+}
+
+
+def test_create_update_feed_request(client: TestClient, user_headers):
+    response = client.request("POST", "/v1/feeds/requests", headers=user_headers, json=UPDATE_BODY)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["request_type"] == "update"
+    assert body["status"] == "pending"
+    with Database().start_db_session() as session:
+        stored = session.query(FeedRequest).filter(FeedRequest.user_id == USER_ID).one()
+        assert str(stored.id) == body["id"]
+        assert stored.current_stable_id == "mdb-1"
+        assert stored.payload == UPDATE_BODY
+
+
+def test_create_update_feed_request_unknown_feed_is_404(client: TestClient, user_headers):
+    body = {**UPDATE_BODY, "current_stable_id": "mdb-does-not-exist"}
+    response = client.request("POST", "/v1/feeds/requests", headers=user_headers, json=body)
+    assert response.status_code == 404, response.text
+
+
+def test_create_update_feed_request_other_data_type_is_404(client: TestClient, user_headers):
+    # mdb-1 is a GTFS feed, so there is no GTFS Realtime feed with that ID.
+    body = {
+        "request_type": "update",
+        "current_stable_id": "mdb-1",
+        "data_type": "gtfs_rt",
+        "realtime": {"trip_updates_url": "https://e.com/tu"},
+    }
+    response = client.request("POST", "/v1/feeds/requests", headers=user_headers, json=body)
+    assert response.status_code == 404, response.text
+    with Database().start_db_session() as session:
+        assert session.query(FeedRequest).filter(FeedRequest.user_id == USER_ID).count() == 0
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"current_stable_id": None},
+        {"producer_url": None},
+        {"current_feed_url": "not a url"},
+    ],
+)
+def test_create_update_feed_request_invalid_is_422(client: TestClient, user_headers, overrides):
+    body = {key: value for key, value in {**UPDATE_BODY, **overrides}.items() if value is not None}
+    response = client.request("POST", "/v1/feeds/requests", headers=user_headers, json=body)
+    assert response.status_code == 422, response.text
+    with Database().start_db_session() as session:
+        assert session.query(FeedRequest).filter(FeedRequest.user_id == USER_ID).count() == 0

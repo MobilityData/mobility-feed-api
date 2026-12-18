@@ -39,8 +39,8 @@ gtfs_dataset_not_found: Final[str] = "GTFS dataset not found."
 parquet_conversion_not_started: Final[str] = "The conversion could not be started. Try again later."
 endpoint_not_implemented: Final[str] = "This endpoint is not implemented yet."
 feed_request_body_missing: Final[str] = "A request body is required."
-feed_request_update_not_supported: Final[str] = "Feed update requests are not supported yet."
 feed_request_invalid: Final[str] = "Invalid feed request: {}"
+feed_request_feed_not_found: Final[str] = "No published {} feed has the ID '{}'."
 feed_request_github_issue_failed: Final[str] = (
     "The GitHub issue for the feed request could not be created. The request was not stored."
 )

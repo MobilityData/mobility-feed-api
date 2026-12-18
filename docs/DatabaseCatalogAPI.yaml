@@ -682,10 +682,11 @@ paths:
   /v1/feeds/requests:
     post:
       description: >
-        Submit a request to add a GTFS or GTFS Realtime feed to the Mobility Database.
+        Submit a request to add a GTFS or GTFS Realtime feed to the Mobility Database,
+        or to update an existing one.
         The request is stored with status `pending` and a GitHub issue is opened for it.
-        No feed is created until the request is reviewed and approved by a member of MobilityData.
-        Only `request_type` `add` is supported for now.
+        No feed is created or changed until the request is reviewed and approved by a member of MobilityData.
+        An `update` request names the feed in `current_stable_id` and carries only the fields to change.
         Requires an authenticated, non-guest user.
       tags:
         - "feed_requests"
@@ -710,8 +711,13 @@ paths:
           description: The user identity could not be determined from the token.
         "403":
           description: Guest users cannot submit feed requests.
+        "404":
+          description: >
+            For an `update` request, no published feed of the given `data_type` has the given `current_stable_id`.
         "422":
-          description: The request body is invalid.
+          description: >
+            The request body is invalid. For an `update` request this includes a missing `current_stable_id`
+            or a request with no field to change.
         "502":
           description: The GitHub issue for the request could not be created. The request was not stored.
 components:
@@ -2565,13 +2571,14 @@ components:
         $ref: "#/components/schemas/MatchingLicense"
 
     CreateFeedRequest:
-      description: A request to add a GTFS or GTFS Realtime feed to the Mobility Database.
+      description: >
+        A request to add a GTFS or GTFS Realtime feed to the Mobility Database, or to update an existing one.
+        An `add` request requires `provider` and `location`.
+        An `update` request requires `current_stable_id` and at least one field to change; a field that is left out is unchanged.
       type: object
       required:
         - request_type
         - data_type
-        - provider
-        - location
       properties:
         request_type:
           description: >
@@ -2582,10 +2589,19 @@ components:
             - add
             - update
           example: add
-        feed_id:
-          description: The ID of the feed to update. Required when `request_type` is `update`.
+        current_stable_id:
+          description: >
+            The stable ID of the feed to update. Required when `request_type` is `update`;
+            it must be a published GTFS or GTFS Realtime feed whose type matches `data_type`.
           type: string
           example: mdb-1210
+        current_feed_url:
+          description: >
+            For an `update` request, the URL the submitter sees for the feed today, e.g. the URL to replace.
+            Reviewers see it next to the URL stored in the Mobility Database; it does not change the feed by itself.
+          type: string
+          format: url
+          example: https://ladotbus.com/old-gtfs
         data_type:
           type: string
           enum:
@@ -2593,7 +2609,9 @@ components:
             - gtfs_rt
           example: gtfs
         provider:
-          description: A commonly used name for the transit provider included in the feed.
+          description: >
+            A commonly used name for the transit provider included in the feed.
+            Required when `request_type` is `add`.
           type: string
           minLength: 1
           example: Los Angeles Department of Transportation (LADOT, DASH, Commuter Express)
@@ -2616,7 +2634,9 @@ components:
         location:
           $ref: "#/components/schemas/FeedRequestLocation"
         producer_url:
-          description: URL where the producer is providing the dataset. Required when `data_type` is `gtfs`.
+          description: >
+            URL where the producer is providing the dataset.
+            Required for an `add` request when `data_type` is `gtfs`.
           type: string
           format: url
           example: https://ladotbus.com/gtfs
@@ -2630,7 +2650,7 @@ components:
         empty_license_usage:
           description: >
             How the feed may be used when no license is provided.
-            Required when no `license_url` is provided.
+            Required for an `add` request when no `license_url` is provided.
           type: string
           example: The data can be used freely.
         authentication_type:
@@ -2703,7 +2723,9 @@ components:
           example: Los Angeles
 
     FeedRequestRealtimeUrls:
-      description: The GTFS Realtime URLs of the feed. At least one entity URL is required when `data_type` is `gtfs_rt`.
+      description: >
+        The GTFS Realtime URLs of the feed.
+        At least one entity URL is required for an `add` request when `data_type` is `gtfs_rt`.
       type: object
       properties:
         trip_updates_url:

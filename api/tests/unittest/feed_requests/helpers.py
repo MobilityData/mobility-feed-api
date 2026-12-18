@@ -32,3 +32,15 @@ def make_gtfs_rt_request(**overrides) -> CreateFeedRequest:
     }
     data.update(overrides)
     return CreateFeedRequest.from_dict(data)
+
+
+def make_update_request(**overrides) -> CreateFeedRequest:
+    """A valid update request: only the feed and the fields to change are set."""
+    data = {
+        "request_type": "update",
+        "current_stable_id": "mdb-1",
+        "data_type": "gtfs",
+        "producer_url": "https://example.com/new-gtfs.zip",
+    }
+    data.update(overrides)
+    return CreateFeedRequest.from_dict({key: value for key, value in data.items() if value is not None})
