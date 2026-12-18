@@ -62,7 +62,7 @@ def test_missing_body_is_422(user_context):
 
 def test_update_request_is_422(user_context):
     with pytest.raises(HTTPException) as error:
-        FeedRequestsApiImpl().create_feed_request(make_gtfs_request(request_type="update", feed_id="mdb-1"))
+        FeedRequestsApiImpl().create_feed_request(make_gtfs_request(request_type="update", current_stable_id="mdb-1"))
     assert error.value.status_code == 422
     assert "not supported" in error.value.detail
 
@@ -114,7 +114,7 @@ def test_store_inserts_pending_add_request(mock_issue):
     assert stored.data_type == "gtfs"
     assert stored.user_id == USER_ID
     assert stored.user_email == "submitter@example.com"
-    assert stored.feed_id is None
+    assert stored.current_stable_id is None
     assert stored.github_issue_url == ISSUE_URL
     assert stored.payload["provider"] == "Test Transit"
     assert stored.payload["location"]["country_code"] == "CA"
@@ -189,7 +189,7 @@ def test_db_request_is_persisted(_mock_issue, mock_slack, db_user_context):
         assert stored.status == "pending"
         assert stored.request_type == "add"
         assert stored.data_type == "gtfs_rt"
-        assert stored.feed_id is None
+        assert stored.current_stable_id is None
         assert stored.github_issue_url == ISSUE_URL
         assert stored.payload["realtime"]["trip_updates_url"] == "https://example.com/tu"
     mock_slack.assert_called_once()

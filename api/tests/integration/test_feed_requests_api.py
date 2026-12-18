@@ -60,7 +60,7 @@ def test_create_feed_request_without_user_is_401(client: TestClient, user_header
         {"producer_url": None},
         {"location": {"country_code": "ZZ"}},
         {"license_url": None},
-        {"request_type": "update", "feed_id": "mdb-1"},
+        {"request_type": "update", "current_stable_id": "mdb-1"},
     ],
 )
 def test_create_feed_request_invalid_body_is_422(client: TestClient, user_headers, overrides):

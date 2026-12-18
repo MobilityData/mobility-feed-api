@@ -2582,8 +2582,8 @@ components:
             - add
             - update
           example: add
-        feed_id:
-          description: The ID of the feed to update. Required when `request_type` is `update`.
+        current_stable_id:
+          description: The current stable ID of the feed to update. Required when `request_type` is `update`.
           type: string
           example: mdb-1210
         data_type:

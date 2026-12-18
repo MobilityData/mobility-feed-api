@@ -26,9 +26,6 @@ CREATE TABLE IF NOT EXISTS feed_request (
     user_id          TEXT NOT NULL,
     user_email       TEXT,
 
-    -- NULL for an add request until it is approved; required for an update request.
-    feed_id          VARCHAR(255),
-
     github_issue_url TEXT,
 
     reviewed_by      TEXT,
@@ -38,21 +35,14 @@ CREATE TABLE IF NOT EXISTS feed_request (
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
 
-    CONSTRAINT feed_request_feed_id_fkey
-        FOREIGN KEY (feed_id)
-        REFERENCES feed(id)
-        ON DELETE SET NULL,
     CONSTRAINT feed_request_data_type_check
         CHECK (data_type IN ('gtfs', 'gtfs_rt')),
     CONSTRAINT feed_request_update_has_feed_check
-        CHECK (request_type <> 'update' OR feed_id IS NOT NULL)
+        CHECK (request_type <> 'update')
 );
 
 CREATE INDEX IF NOT EXISTS idx_feed_request_status_type
     ON feed_request (status, request_type);
-
-CREATE INDEX IF NOT EXISTS idx_feed_request_feed_id
-    ON feed_request (feed_id);
 
 CREATE INDEX IF NOT EXISTS idx_feed_request_user_id
     ON feed_request (user_id);
