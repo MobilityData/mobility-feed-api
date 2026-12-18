@@ -163,13 +163,6 @@ resource "google_cloud_run_v2_service" "mobility-feed-api" {
       env {
         name  = "PARQUET_BUILD_REQUESTS_TOPIC"
         value = google_pubsub_topic.parquet_build_requests.id
-        name = "FEED_REQUEST_GITHUB_TOKEN"
-        value_source {
-          secret_key_ref {
-            secret = "${upper(var.environment)}_FEED_REQUEST_GITHUB_TOKEN"
-            version = "latest"
-          }
-        }
       }
       env {
         name = "FEED_REQUEST_GITHUB_TOKEN"
