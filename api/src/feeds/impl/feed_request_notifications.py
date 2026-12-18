@@ -1,5 +1,4 @@
-"""Create GitHub issue and send Slack message for feed requests.
-"""
+"""Create GitHub issue and send Slack message for feed requests."""
 
 import logging
 import os
