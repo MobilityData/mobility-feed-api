@@ -175,6 +175,8 @@
     <include file="changes/feat_location_directory.sql" relativeToChangelogFile="true"/>
     <!-- Recompute GTFS validation report counters that included notices from earlier reports. -->
     <include file="changes/fix_validation_report_counters.sql" relativeToChangelogFile="true"/>
+    <!-- Widen gbfsversion.version to VARCHAR(255): feeds publish versions such as 3.1-RC3. -->
+    <include file="changes/fix_gbfs_version_length.xml" relativeToChangelogFile="true"/>
     <!-- Keep this after all source table and schema changes so materialized views
          are recreated from the final source schema. -->
     <include file="materialized_views/materialized_views.xml" relativeToChangelogFile="true"/>

@@ -40,6 +40,9 @@ locals {
 
   function_gbfs_validation_report_config = jsondecode(file("${path.module}/../../functions-python/gbfs_validator/function_config.json"))
   function_gbfs_validation_report_zip    = "${path.module}/../../functions-python/gbfs_validator/.dist/gbfs_validator.zip"
+  gbfs_validator_cloud_run_url           = trimsuffix(trimspace(var.gbfs_validator_cloud_run_url), "/")
+  gbfs_validator_public_url              = lower(var.environment) == "prod" ? "https://gbfs.api.mobilitydatabase.org/validate" : "https://${lower(var.environment)}.gbfs.api.mobilitydatabase.org/validate"
+  gbfs_validator_api_url                 = local.gbfs_validator_cloud_run_url != "" ? "${local.gbfs_validator_cloud_run_url}/validate" : local.gbfs_validator_public_url
 
   function_reverse_geolocation_populate_config = jsondecode(file("${path.module}/../../functions-python/reverse_geolocation_populate/function_config.json"))
   function_reverse_geolocation_populate_zip    = "${path.module}/../../functions-python/reverse_geolocation_populate/.dist/reverse_geolocation_populate.zip"
@@ -895,6 +898,8 @@ resource "google_cloudfunctions2_function" "gbfs_validator_pubsub" {
       BUCKET_NAME           = google_storage_bucket.gbfs_snapshots_bucket.name
       SERVICE_ACCOUNT_EMAIL = google_service_account.functions_service_account.email
       QUEUE_NAME            = google_cloud_tasks_queue.reverse_geolocation_task_queue_processor.name
+      VALIDATOR_URL         = local.gbfs_validator_api_url
+      VALIDATOR_AUDIENCE    = local.gbfs_validator_cloud_run_url
     }
     dynamic "secret_environment_variables" {
       for_each = local.function_gbfs_validation_report_config.secret_environment_variables

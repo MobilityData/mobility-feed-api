@@ -59,6 +59,12 @@ variable "artifact_repo_name" {
   description = "Name of the artifact repository"
 }
 
+variable "gbfs_validator_cloud_run_url" {
+  type        = string
+  description = "Cloud Run URL of the GBFS Validator API, called with an ID token to skip the public edge's rate limit. Empty uses the public hostname."
+  default     = ""
+}
+
 variable "validator_endpoint" {
   type = string
   description = "URL of the validator endpoint"
