@@ -151,6 +151,14 @@ class TaskExecutionTracker:
         )
         return self.task_run_id
 
+    def ensure_run(self, params: Optional[dict] = None) -> Optional[uuid.UUID]:
+        """Create the run if it does not exist; leave an existing one untouched.
+
+        For a worker that handles one entity of a run something else may have started:
+        `start_run` would overwrite that run's total_count, params and status.
+        """
+        return self._resolve_task_run_id() or self.start_run(params=params)
+
     def finish_run(self, status: str = STATUS_COMPLETED) -> None:
         """Mark the task_run as completed or failed."""
         self.db_session.query(TaskRun).filter(

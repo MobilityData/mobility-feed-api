@@ -128,6 +128,14 @@ class TestMemorySampler(unittest.TestCase):
         self.assertTrue(thread.daemon)
         self.assertFalse(thread.is_alive())
 
+    def test_it_samples_another_process(self):
+        with patch("runtime_metrics.psutil.Process") as process:
+            process.return_value.memory_info.return_value = MagicMock(rss=5, vms=7)
+            metrics = MemorySampler(interval=60, pid=1234).start().stop()
+
+        process.assert_called_with(1234)
+        self.assertEqual(metrics, {"peak_rss_bytes": 5, "peak_vms_bytes": 7})
+
     def test_it_works_as_a_context_manager(self):
         with MemorySampler(interval=0.01) as sampler:
             pass

@@ -52,6 +52,23 @@ class TestTaskExecutionTrackerStartRun(unittest.TestCase):
         session.execute.assert_called_once()
         session.flush.assert_called_once()
 
+    def test_ensure_run_leaves_an_existing_run_alone(self):
+        tracker, session = _make_tracker()
+        existing = MagicMock(id=uuid.uuid4())
+        session.query.return_value.filter.return_value.first.return_value = existing
+
+        self.assertEqual(tracker.ensure_run(params={"x": 1}), existing.id)
+        session.execute.assert_not_called()
+
+    def test_ensure_run_creates_a_missing_run(self):
+        tracker, session = _make_tracker()
+        session.query.return_value.filter.return_value.first.return_value = None
+        run_uuid = uuid.uuid4()
+        session.execute.return_value.scalar_one.return_value = run_uuid
+
+        self.assertEqual(tracker.ensure_run(params={"x": 1}), run_uuid)
+        session.execute.assert_called_once()
+
     def test_start_run_caches_task_run_id(self):
         tracker, session = _make_tracker()
         run_uuid = uuid.uuid4()

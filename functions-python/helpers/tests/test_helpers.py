@@ -530,3 +530,12 @@ class TestDetectEncoding(unittest.TestCase):
         enc = detect_encoding(fname)
         self.assertEqual(enc, "utf-8-sig")
         os.remove(fname)
+
+
+def test_validator_task_without_its_queue_raises():
+    from shared.helpers.sizing import Size
+    from utils import create_http_gtfs_validator_task
+
+    with patch.dict(os.environ, {}, clear=True):
+        with pytest.raises(RuntimeError, match="GTFS_VALIDATOR_QUEUE_M"):
+            create_http_gtfs_validator_task("mdb-1", "mdb-1-202601010000", Size.M)

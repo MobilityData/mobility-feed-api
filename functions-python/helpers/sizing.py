@@ -304,6 +304,30 @@ def describe(tiers: Iterable[Tier]) -> str:
     )
 
 
+class Measure(Enum):
+    """What a job's weight is read as.
+
+    The Parquet builder holds one file at a time, so its largest file bounds it. The
+    GTFS validator loads every table into its heap, so the dataset's total does.
+    """
+
+    LARGEST_FILE = "largest file"
+    TOTAL = "total"
+
+
+def total_file_bytes(db_session: "Session", dataset) -> Optional[int]:
+    """The sum of the dataset's uncompressed files, or None if unrecorded."""
+    try:
+        return (
+            db_session.query(func.sum(Gtfsfile.file_size_bytes))
+            .filter(Gtfsfile.gtfs_dataset_id == dataset.id)
+            .scalar()
+        )
+    except Exception as error:
+        logging.warning("Could not measure %s: %s", dataset.stable_id, error)
+        return None
+
+
 def largest_file_bytes(db_session: "Session", dataset) -> Optional[int]:
     """The biggest single uncompressed file in the dataset, or None if unrecorded.
 
@@ -327,6 +351,7 @@ def measure_dataset(
     dataset,
     compression_ratio: int = DEFAULT_COMPRESSION_RATIO,
     archive_bytes: Optional[Callable[[], Optional[int]]] = None,
+    by: Measure = Measure.LARGEST_FILE,
 ) -> tuple[Optional[int], str]:
     """How heavy a dataset is, and which rung of the fallback produced the answer.
 
@@ -344,9 +369,14 @@ def measure_dataset(
     It is a callable, not a number, so the lookup only happens when the cheaper rungs
     have all missed, and optional so this module stays free of any storage dependency.
     """
-    largest = largest_file_bytes(db_session, dataset)
-    if largest:
-        return int(largest), "largest file"
+    if by is Measure.TOTAL:
+        total = total_file_bytes(db_session, dataset)
+        if total:
+            return int(total), "file total"
+    else:
+        largest = largest_file_bytes(db_session, dataset)
+        if largest:
+            return int(largest), "largest file"
 
     total = first_known(getattr(dataset, "unzipped_size_bytes", None))
     if total:
@@ -442,6 +472,7 @@ def size_for_dataset(
     key: str = "size",
     compression_ratio: int = DEFAULT_COMPRESSION_RATIO,
     archive_bytes: Optional[Callable[[], Optional[int]]] = None,
+    by: Measure = Measure.LARGEST_FILE,
 ) -> Routing:
     """Which worker should handle this dataset, and where that came from.
 
@@ -469,7 +500,7 @@ def size_for_dataset(
         return Routing(size=override.size, basis=basis)
 
     measure, how = measure_dataset(
-        db_session, dataset, compression_ratio, archive_bytes=archive_bytes
+        db_session, dataset, compression_ratio, archive_bytes=archive_bytes, by=by
     )
     size = choose_size(measure, tiers)
 
@@ -564,6 +595,7 @@ def record_size_override(
     namespace: str,
     key: str = "size",
     compression_ratio: int = DEFAULT_COMPRESSION_RATIO,
+    by: Measure = Measure.LARGEST_FILE,
 ) -> bool:
     """Persist `size` for this feed, unless the measurement already routes there.
 
@@ -589,7 +621,7 @@ def record_size_override(
         )
         return True
 
-    measured, _ = measure_dataset(db_session, dataset, compression_ratio)
+    measured, _ = measure_dataset(db_session, dataset, compression_ratio, by=by)
     if choose_size(measured, tiers) == size:
         logging.info(
             "Not overriding %s to %s: it is already measured there",

@@ -23,6 +23,7 @@ from sizing import (
     LARGEST,
     Basis,
     FailureKind,
+    Measure,
     Size,
     Tier,
     choose_size,
@@ -186,6 +187,21 @@ class TestMeasureDataset(unittest.TestCase):
         self.assertEqual(
             measure_dataset(_session(largest=500), _dataset(unzipped=9999)),
             (500, "largest file"),
+        )
+
+    def test_the_total_measure_sums_the_files(self):
+        """The validator holds every table at once, so it routes on the sum."""
+        self.assertEqual(
+            measure_dataset(
+                _session(largest=1500), _dataset(unzipped=9999), by=Measure.TOTAL
+            ),
+            (1500, "file total"),
+        )
+
+    def test_the_total_measure_falls_back_like_the_largest(self):
+        self.assertEqual(
+            measure_dataset(_session(), _dataset(unzipped=800), by=Measure.TOTAL),
+            (800, "unzipped total"),
         )
 
     def test_it_falls_back_to_the_unzipped_total(self):

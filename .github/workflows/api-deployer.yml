@@ -261,6 +261,12 @@ jobs:
           DOCKER_IMAGE_VERSION=$EXTRACTED_VERSION.$FEED_API_IMAGE_VERSION
           scripts/docker-build-push.sh -project_id $PROJECT_ID -repo_name feeds-$ENVIRONMENT -service feed-api -region $REGION -version $DOCKER_IMAGE_VERSION
 
+      - name: Build & Publish GTFS validation worker image
+        run: |
+          # Same version as the API image; terraform-deploy derives the tag from it.
+          DOCKER_IMAGE_VERSION=$EXTRACTED_VERSION.$FEED_API_IMAGE_VERSION
+          scripts/gtfs-validator-worker-build-push.sh -project_id $PROJECT_ID -repo_name feeds-$ENVIRONMENT -region $REGION -version $DOCKER_IMAGE_VERSION
+
   terraform-deploy:
     runs-on: ubuntu-latest
     permissions: write-all
