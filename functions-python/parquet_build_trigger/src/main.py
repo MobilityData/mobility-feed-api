@@ -13,9 +13,10 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 #
-"""Start the Parquet conversion of a dataset, once, whoever asks first.
+"""Start the Parquet conversion of a dataset, once, whoever asks first, and the GTFS
+validation of a Garage dataset that has a `garage_validation` user task.
 
-Subscribed to the parquet build requests topic, which carries two kinds of message:
+Subscribed to the parquet build requests topic, which carries these kinds of message:
 
   * The user datasets bucket's OBJECT_FINALIZE notifications. Only
     `<user_key>/uploads/<dataset_id>/source.zip` is acted on, and only when the key is
@@ -25,6 +26,13 @@ Subscribed to the parquet build requests topic, which carries two kinds of messa
     delayed, or is still being handled.
   * `{"gtfs_dataset_id": ...}`, published by the Garage API when a user asks to browse a
     catalog GTFS dataset that has no Parquet yet, or whose Parquet has expired.
+  * `{"user_dataset_id": ..., "validate": true}`, published by the Garage API when a user
+    asks for a dataset's validation. It starts the validation again even if it finished:
+    the validator does nothing when the dataset has a report from its version.
+
+An upload's notification and a plain `user_dataset_id` request also start the dataset's
+validation, if it has a validation task that was never started or has stalled. The
+validation runs on the GTFS validator worker, in parallel with the conversion.
 
 A message is parsed into a request, and each kind of request has its own starter.
 
@@ -89,9 +97,11 @@ from shared.helpers.task_execution.task_execution_tracker import (
 )
 from shared.helpers.task_execution.task_names import TaskName
 from shared.helpers.utils import (
+    create_http_gtfs_validator_user_task,
     create_http_parquet_builder_task,
     create_http_parquet_builder_user_task,
 )
+from shared.helpers import validator_policy
 from shared.users_database_gen.sqlacodegen_models import (
     UserDataset,
     UserTask,
@@ -101,6 +111,7 @@ from shared.users_database_gen.sqlacodegen_models import (
 init_logger()
 
 USER_TASK_NAME = TaskName.GARAGE_CONVERSION.value
+VALIDATION_TASK_NAME = TaskName.GARAGE_VALIDATION.value
 CATALOG_TASK_NAME = TaskName.PARQUET_GENERATION.value
 OBJECT_FINALIZE = "OBJECT_FINALIZE"
 UPLOAD_OBJECT = re.compile(
@@ -120,6 +131,8 @@ class UserDatasetRequest:
 
     dataset_id: str
     user_key: Optional[str] = None
+    # Asked for by the user: validate again, even a dataset already validated.
+    revalidate: bool = False
 
 
 @dataclass(frozen=True)
@@ -141,7 +154,11 @@ def parse_request(
 
     dataset_id = message.get("user_dataset_id")
     if dataset_id is not None:
-        return UserDatasetRequest(dataset_id) if isinstance(dataset_id, str) else None
+        if not isinstance(dataset_id, str):
+            return None
+        return UserDatasetRequest(
+            dataset_id, revalidate=message.get("validate") is True
+        )
 
     if attributes.get("eventType") != OBJECT_FINALIZE:
         return None
@@ -164,7 +181,12 @@ def parquet_build_trigger(cloud_event: CloudEvent) -> str:
         return "ignored"
     if isinstance(request, CatalogDatasetRequest):
         return start_catalog_dataset_conversion(request)
-    return start_user_dataset_conversion(request)
+    if request.revalidate:
+        return start_user_dataset_validation(request)
+    outcome = start_user_dataset_conversion(request)
+    validation = start_user_dataset_validation(request)
+    logging.info("Validation of dataset %s: %s", request.dataset_id, validation)
+    return outcome
 
 
 def _decode(data: dict) -> tuple[dict, dict]:
@@ -186,7 +208,7 @@ def start_user_dataset_conversion(
 
     Returns what happened, for the log and the tests.
     """
-    target = _garage_task(request)
+    target = _user_task(request, USER_TASK_NAME)
     if target is None:
         return "ignored"
     user_id, task_id = target
@@ -255,6 +277,112 @@ def start_user_dataset_conversion(
     db_session.commit()
     logging.info(
         "Queued user task %s for dataset %s on the %s worker (%s)",
+        task_id,
+        request.dataset_id,
+        size.value,
+        outcome,
+    )
+    return outcome
+
+
+@with_db_session
+def start_user_dataset_validation(
+    request: UserDatasetRequest, db_session: Session = None
+) -> str:
+    """Queue the validation of a user's dataset, if it has a validation task.
+
+    Started once, as a conversion is; restarted when it stalled, and, on the user's
+    request, when it finished or failed for good. Returns what happened.
+    """
+    target = _user_task(request, VALIDATION_TASK_NAME, required=False)
+    if target is None:
+        return "no validation"
+    user_id, task_id = target
+
+    tracker = TaskExecutionTracker(
+        task_name=VALIDATION_TASK_NAME,
+        run_id=validator_policy.GARAGE_VALIDATION_RUN_ID,
+        db_session=db_session,
+    )
+    tracker.start_run()
+    db_session.commit()
+
+    row = tracker.get_entity(task_id)
+    stalled = row is not None and _is_stalled(db_session, row.id)
+    last_status = row.status if row is not None else None
+    last_since = _aware(row.triggered_at) if row is not None else None
+    dispatched = _dispatched_size(row)
+    finished = row is not None and (
+        row.status == STATUS_COMPLETED
+        or (
+            row.status == STATUS_FAILED
+            and (row.metadata_ or {}).get(FINAL_FAILURE_KEY) is True
+        )
+    )
+    db_session.rollback()
+    if row is not None and not stalled and not (finished and request.revalidate):
+        logging.info("Validation task %s was already started", task_id)
+        return "already started"
+
+    measure = _archive_bytes(user_data_storage.upload_blob(user_id, request.dataset_id))
+    if measure is None:
+        logging.info("Dataset %s has not been uploaded yet", request.dataset_id)
+        return "not uploaded"
+    size = choose_size(measure[1], validator_policy.SIZE_TIERS)
+    if stalled:
+        size = _restart_size(size, dispatched, last_status)
+
+    if row is None:
+        if not tracker.try_trigger(task_id, metadata={"size": size.value}):
+            logging.info("Validation task %s was started concurrently", task_id)
+            return "already started"
+        outcome = "started"
+    else:
+        # Locked and checked again, so of two requests at once only one restarts it.
+        row = tracker.get_entity(task_id, for_update=True)
+        if row.status != last_status or not (
+            _is_stalled(db_session, row.id) or (finished and request.revalidate)
+        ):
+            db_session.rollback()
+            return "already started"
+        carried = validator_policy.round_metadata(row.metadata_)
+        outcome = "restarted"
+        if finished:
+            # Asked for again: a new round, with the whole size ladder, however many
+            # attempts the last one took.
+            carried = {
+                validator_policy.ROUND_STARTED_KEY: datetime.now(
+                    timezone.utc
+                ).isoformat()
+            }
+        elif last_status == STATUS_TRIGGERED:
+            # Never picked up: waiting behind catalog validations in the shared queues,
+            # or its queued task was lost. Sent again to the same worker, and not an
+            # attempt: the worker's claim drops the copy that arrives second.
+            outcome = "requeued"
+        else:
+            _record_stall(tracker, task_id, last_status, last_since)
+            attempts = tracker.attempts_since_success(
+                task_id, since=validator_policy.round_started_at(row.metadata_)
+            )
+            if attempts >= validator_policy.MAX_ATTEMPTS:
+                tracker.mark_failed(
+                    task_id,
+                    error_message="The validation stalled too many times",
+                    metadata={FINAL_FAILURE_KEY: True, **carried},
+                )
+                db_session.commit()
+                logging.warning("Validation task %s failed for good", task_id)
+                return "failed"
+        tracker.mark_triggered(task_id, metadata={"size": size.value, **carried})
+
+    # Queued before the commit, as for a conversion: a failed enqueue rolls the claim back.
+    create_http_gtfs_validator_user_task(
+        task_id, size=size, variant_basis=Basis.AUTO.value
+    )
+    db_session.commit()
+    logging.info(
+        "Queued validation task %s for dataset %s on the %s worker (%s)",
         task_id,
         request.dataset_id,
         size.value,
@@ -498,8 +626,11 @@ def _restart_size(measured: Size, dispatched: Optional[Size], stalled_status) ->
     return size
 
 
-def _garage_task(request: UserDatasetRequest) -> Optional[tuple[str, str]]:
-    """(owner's user id, newest garage task id) of a live dataset the request may start."""
+def _user_task(
+    request: UserDatasetRequest, kind: str, required: bool = True
+) -> Optional[tuple[str, str]]:
+    """(owner's user id, newest task id of this kind) of a live dataset the request may
+    start. `required` logs a dataset with no such task as a problem."""
     with UsersDatabase().start_db_session() as session:
         dataset = session.get(UserDataset, request.dataset_id)
         if dataset is None:
@@ -522,14 +653,15 @@ def _garage_task(request: UserDatasetRequest) -> Optional[tuple[str, str]]:
             .join(t_user_task_dataset, t_user_task_dataset.c.task_id == UserTask.id)
             .filter(
                 t_user_task_dataset.c.dataset_id == dataset.id,
-                UserTask.kind == USER_TASK_NAME,
+                UserTask.kind == kind,
             )
             .order_by(UserTask.created_at.desc(), UserTask.id.desc())
             .limit(1)
             .scalar()
         )
         if task_id is None:
-            logging.warning("Dataset %s has no garage task", request.dataset_id)
+            if required:
+                logging.warning("Dataset %s has no %s task", request.dataset_id, kind)
             return None
         return dataset.user_id, task_id
 
@@ -556,22 +688,32 @@ def _latest_under_another_version(
 
 
 def _largest_member_bytes(blob) -> Optional[int]:
-    """The largest uncompressed file in the uploaded zip, which sizes the worker.
+    """The largest uncompressed file in the uploaded zip, which sizes the Parquet worker."""
+    sizes = _archive_bytes(blob)
+    return sizes[0] if sizes is not None else None
 
-    Read from the zip's central directory, at its end, without downloading the file.
-    None when nothing is uploaded. A file whose directory cannot be read is sized by its
-    own length: the build will fail on any worker, so it should fail on a small one, and
-    fail for good there rather than have this message redelivered forever.
+
+def _archive_bytes(blob) -> Optional[tuple[int, int]]:
+    """(largest, total) uncompressed bytes of the uploaded zip's files.
+
+    The largest file sizes the Parquet worker, the total the validator: it loads every
+    table. Read from the zip's central directory, at its end, without downloading the
+    file. None when nothing is uploaded. A file whose directory cannot be read is sized
+    by its own length: the task will fail on any worker, so it should fail on a small
+    one, and fail for good there rather than have this message redelivered forever.
     """
     try:
         blob.reload()
     except NotFound:
         return None
+    length = int(blob.size or 0)
     try:
         with blob.open("rb", chunk_size=CENTRAL_DIRECTORY_CHUNK) as handle:
             with zipfile.ZipFile(handle) as archive:
                 sizes = [m.file_size for m in archive.infolist() if not m.is_dir()]
     except Exception as error:
         logging.warning("Could not read the zip's directory: %r", error)
-        return int(blob.size or 0)
-    return max(sizes, default=int(blob.size or 0))
+        return length, length
+    if not sizes:
+        return length, length
+    return max(sizes), sum(sizes)

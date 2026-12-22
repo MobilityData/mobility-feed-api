@@ -33,6 +33,7 @@ class TaskName(StrEnum):
     SEAL_BACKFILL_RUN = "seal_backfill_run"
     # Shared with the users database: user_task.kind, which the API reads state by.
     GARAGE_CONVERSION = "garage"
+    GARAGE_VALIDATION = "garage_validation"
 
 
 @dataclass(frozen=True)
@@ -87,5 +88,13 @@ TASK_NAME_INFO: dict[TaskName, TaskNameInfo] = {
             "One entry per user task."
         ),
         run_id_meaning="Parquet converter version",
+    ),
+    TaskName.GARAGE_VALIDATION: TaskNameInfo(
+        label="Garage validation",
+        description=(
+            "Validates the GTFS datasets users upload to the Garage with the GTFS "
+            "validator. One entry per user task."
+        ),
+        run_id_meaning="Always garage_validation: one run for every user task",
     ),
 }

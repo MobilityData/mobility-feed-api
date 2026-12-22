@@ -517,12 +517,15 @@ class TaskExecutionTracker:
         )
         self.db_session.flush()
 
-    def attempts_since_success(self, entity_id: Optional[str]) -> int:
+    def attempts_since_success(
+        self, entity_id: Optional[str], since: Optional[datetime] = None
+    ) -> int:
         """How many times this entity has been tried since it last succeeded.
 
         The count an escalation is bounded by. Resets on success, so a feed that works
         for months and then outgrows its worker gets the full allowance again rather than
-        being stuck at whatever it accumulated years ago.
+        being stuck at whatever it accumulated years ago. `since` resets it too: only
+        attempts that finished after it count, for work a caller started over on purpose.
         """
         last_success = (
             self._attempt_query(entity_id)
@@ -535,6 +538,8 @@ class TaskExecutionTracker:
             query = query.filter(
                 TaskExecutionAttempt.finished_at > last_success.finished_at
             )
+        if since is not None:
+            query = query.filter(TaskExecutionAttempt.finished_at > since)
         return query.count()
 
     def last_failure(self, entity_id: Optional[str]) -> Optional[TaskExecutionAttempt]:

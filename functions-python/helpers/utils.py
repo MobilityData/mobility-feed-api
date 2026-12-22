@@ -1086,6 +1086,42 @@ def create_http_gtfs_validator_task(
     Raises if the task could not be created, like the Parquet builder's. Defaults to
     the largest size. Unnamed for the same reason: the worker's claim deduplicates.
     """
+    _enqueue_gtfs_validation(
+        {
+            "feed_id": feed_stable_id,
+            "dataset_id": dataset_stable_id,
+            "bypass_db_update": bypass_db_update,
+            "variant_basis": variant_basis,
+            "override": override,
+        },
+        route="/tasks/validate-dataset",
+        size=size,
+        label=dataset_stable_id,
+    )
+
+
+def create_http_gtfs_validator_user_task(
+    user_task_id: str,
+    size: Optional["Size"] = None,
+    variant_basis: Optional[str] = None,
+) -> None:
+    """Queue the validation of a user's Garage dataset, for the `garage_validation` user
+    task `user_task_id`, on the worker sized for it.
+
+    Same queues and services as `create_http_gtfs_validator_task`, another route.
+    Raises if the task could not be created.
+    """
+    _enqueue_gtfs_validation(
+        {"user_task_id": user_task_id, "variant_basis": variant_basis},
+        route="/tasks/validate-user-dataset",
+        size=size,
+        label=f"user task {user_task_id}",
+    )
+
+
+def _enqueue_gtfs_validation(
+    body: dict, route: str, size: Optional["Size"], label: str
+) -> None:
     from google.cloud import tasks_v2
     from google.protobuf import timestamp_pb2
     from shared.common.gcp_utils import create_http_task_with_name
@@ -1099,26 +1135,15 @@ def create_http_gtfs_validator_task(
     if not queue_name:
         raise RuntimeError(f"{queue_env} is not set")
 
-    body = json.dumps(
-        {
-            "feed_id": feed_stable_id,
-            "dataset_id": dataset_stable_id,
-            "bypass_db_update": bypass_db_update,
-            "variant_basis": variant_basis,
-            "override": override,
-        }
-    ).encode()
     proto_time = timestamp_pb2.Timestamp()
     proto_time.GetCurrentTime()
 
-    logging.info(
-        "Enqueuing validation of %s on the %s worker", dataset_stable_id, size.value
-    )
+    logging.info("Enqueuing validation of %s on the %s worker", label, size.value)
     service_url = gtfs_validator_service_url(size)
     create_http_task_with_name(
         client=tasks_v2.CloudTasksClient(),
-        body=body,
-        url=f"{service_url}/tasks/validate-dataset",
+        body=json.dumps(body).encode(),
+        url=f"{service_url}{route}",
         oidc_audience=service_url,
         project_id=os.getenv("PROJECT_ID"),
         gcp_region=os.getenv("GCP_REGION"),

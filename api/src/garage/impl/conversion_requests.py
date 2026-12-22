@@ -8,6 +8,9 @@ dataset would wait for its upload forever, so the API publishes a request for th
 the same topic when it sees the file is there. The trigger starts each conversion once,
 however many requests arrive.
 
+A user's dataset is validated, when the user asks for it, through the same topic: the trigger
+also starts validations, so that both the upload's notification and a later request do.
+
 A catalog GTFS dataset is converted when a user asks to browse it and it has no Parquet, or its
 Parquet has expired. The trigger starts it unless it is converted or already under way.
 """
@@ -73,6 +76,23 @@ def request_catalog_conversion(dataset_stable_id: str) -> None:
     if _requested_recently(key):
         return
     message = json.dumps({"gtfs_dataset_id": dataset_stable_id}).encode()
+    _publisher().publish(topic, message).result(timeout=PUBLISH_TIMEOUT_SECONDS)
+    _mark_requested(key)
+
+
+def request_validation(dataset_id: str) -> None:
+    """Ask for the validation of a user's dataset, even if it was validated before.
+
+    The trigger starts it unless it is under way, and the validator does nothing when the
+    dataset already has a report from its version. Raises when the request was not sent.
+    """
+    topic = os.getenv(TOPIC_ENV)
+    if not topic:
+        raise RuntimeError(f"{TOPIC_ENV} is not set")
+    key = f"validate:{dataset_id}"
+    if _requested_recently(key):
+        return
+    message = json.dumps({"user_dataset_id": dataset_id, "validate": True}).encode()
     _publisher().publish(topic, message).result(timeout=PUBLISH_TIMEOUT_SECONDS)
     _mark_requested(key)
 
