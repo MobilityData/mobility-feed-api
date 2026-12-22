@@ -130,6 +130,14 @@ What differs from a catalog build:
 - **Output:** `<user_key>/tasks/<task_id>/` in the user task outputs bucket, which
   anyone can read by exact object name but nobody can list. Objects are not made
   public and get no `customTime`: the Garage's retention purge deletes them.
+- **Map tiles:** `pmtiles/routes.pmtiles`, `pmtiles/stops.pmtiles` and
+  `pmtiles/routes.json`, built by gtfs-garage-core's `build_map` from the converted
+  routes, stops, trips, stop_times, shapes and agency, after the tables and before the
+  manifest, which names them under `map`. Optional: a feed with nothing to draw, a
+  tippecanoe failure, or a build longer than `PARQUET_TILES_TIME_LIMIT` seconds (600 by
+  default, less when the conversion has left less before the function's timeout)
+  publishes the dataset without them, and the reason is in the tracker's
+  `metadata.map.error`.
 - **Files:** written to `user_task_file` in the users database before the task is
   marked completed, so the API returns their URLs without listing the bucket.
 - **Tracking:** `task_name = garage`, `entity_id = user_task.id`, the same run id as

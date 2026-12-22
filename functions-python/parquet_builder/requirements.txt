@@ -17,7 +17,8 @@ google-cloud-tasks
 
 # The conversion itself: GTFS Garage's, so the datasets are what its viewer reads.
 # Its CONVERTER_VERSION is the builder's run id; see helpers/parquet_policy.py.
-gtfs-garage-core==0.7.0
+# [map] brings tippecanoe, which the upload map tiles build runs.
+gtfs-garage-core[map]==0.17.4
 duckdb~=1.5
 
 # Runtime metrics

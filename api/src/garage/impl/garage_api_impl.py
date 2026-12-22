@@ -16,6 +16,7 @@ from garage_gen.models.upload_user_dataset_response import UploadUserDatasetResp
 from garage_gen.models.user_dataset import UserDataset
 from garage_gen.models.user_dataset_file import UserDatasetFile
 from garage_gen.models.user_dataset_files import UserDatasetFiles
+from garage_gen.models.user_dataset_pmtiles import UserDatasetPmtiles
 from garage_gen.models.user_dataset_status import UserDatasetStatus
 from shared.common.error_handling import (
     gtfs_dataset_not_found,
@@ -46,6 +47,9 @@ TASK_KIND_GARAGE = "garage"
 # The Garage task's output: a manifest describing the dataset, and one Parquet file per GTFS table.
 MANIFEST_FILE_NAME = "manifest.json"
 PARQUET_SUFFIX = ".parquet"
+# The map tiles the conversion builds beside the Parquet, when the feed has anything to draw.
+ROUTES_PMTILES = "pmtiles/routes.pmtiles"
+STOPS_PMTILES = "pmtiles/stops.pmtiles"
 
 # How a Garage task's tracked state reads as the dataset's status. A task the tracker has no row
 # for has not been triggered yet: its upload has not finished. A failed task is only failed for the
@@ -223,10 +227,11 @@ def _task_files(db_session: Session, task_id: str) -> List[Tuple[str, str]]:
 
 
 def _garage_files(task_files: List[Tuple[str, str]]) -> Optional[UserDatasetFiles]:
-    """The manifest and Parquet files of a Garage task's output, or None until the manifest exists."""
+    """The manifest, Parquet files and map tiles of a Garage task's output, or None until the manifest exists."""
     urls = dict(task_files)
     if MANIFEST_FILE_NAME not in urls:
         return None
+    routes, stops = urls.get(ROUTES_PMTILES), urls.get(STOPS_PMTILES)
     return UserDatasetFiles(
         manifest_url=urls[MANIFEST_FILE_NAME],
         files=[
@@ -234,6 +239,7 @@ def _garage_files(task_files: List[Tuple[str, str]]) -> Optional[UserDatasetFile
             for filename, url in task_files
             if filename.endswith(PARQUET_SUFFIX)
         ],
+        pmtiles=UserDatasetPmtiles(routes_url=routes, stops_url=stops) if routes or stops else None,
     )
 
 

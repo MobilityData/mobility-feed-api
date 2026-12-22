@@ -410,6 +410,50 @@ class TestGet:
                 {"filename": "agency.parquet", "url": "https://storage.googleapis.com/agency"},
                 {"filename": "stops.parquet", "url": "https://storage.googleapis.com/stops"},
             ],
+            "pmtiles": None,
+        }
+
+    def test_ready_dataset_returns_its_map_tile_urls(self, db, make_user, track):
+        user_id = make_user()
+        dataset_id, task_id = _add_dataset(db, user_id)
+        track(task_id, "completed")
+        _add_task_files(
+            db,
+            task_id,
+            [
+                ("manifest.json", "https://storage.googleapis.com/manifest"),
+                ("stops.parquet", "https://storage.googleapis.com/stops"),
+                ("pmtiles/routes.json", "https://storage.googleapis.com/routes-json"),
+                ("pmtiles/routes.pmtiles", "https://storage.googleapis.com/routes-tiles"),
+                ("pmtiles/stops.pmtiles", "https://storage.googleapis.com/stops-tiles"),
+            ],
+        )
+        response = client.get(f"/v1/garage/datasets/{dataset_id}", headers=_headers(user_id))
+
+        files = response.json()["files"]
+        assert files["pmtiles"] == {
+            "routes_url": "https://storage.googleapis.com/routes-tiles",
+            "stops_url": "https://storage.googleapis.com/stops-tiles",
+        }
+        assert [f["filename"] for f in files["files"]] == ["stops.parquet"]
+
+    def test_a_feed_without_route_lines_has_stop_tiles_only(self, db, make_user, track):
+        user_id = make_user()
+        dataset_id, task_id = _add_dataset(db, user_id)
+        track(task_id, "completed")
+        _add_task_files(
+            db,
+            task_id,
+            [
+                ("manifest.json", "https://storage.googleapis.com/manifest"),
+                ("pmtiles/stops.pmtiles", "https://storage.googleapis.com/stops-tiles"),
+            ],
+        )
+        response = client.get(f"/v1/garage/datasets/{dataset_id}", headers=_headers(user_id))
+
+        assert response.json()["files"]["pmtiles"] == {
+            "routes_url": None,
+            "stops_url": "https://storage.googleapis.com/stops-tiles",
         }
 
     def test_ready_dataset_without_manifest_has_no_files(self, db, make_user, track):
