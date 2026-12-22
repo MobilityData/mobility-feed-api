@@ -107,6 +107,8 @@ module "feed-api" {
 
   feed_request_notifications_enabled = var.feed_request_notifications_enabled
   feed_request_issue_title_prefix    = var.feed_request_issue_title_prefix
+  feed_request_github_token          = var.feed_request_github_token
+  feed_request_slack_webhook_url     = var.feed_request_slack_webhook_url
 
   source = "./feed-api"
 }

@@ -35,16 +35,16 @@ locals {
       secret_id = "${var.environment}_BREVO_API_KEY"
     }
   }
-  # Secrets used to open a GitHub issue and post a Slack message for each feed request. They are only
-  # referenced, and only need to exist, when the environment enables feed request notifications.
-  feed_request_secrets = var.feed_request_notifications_enabled ? {
-    "FEED_REQUEST_GITHUB_TOKEN" = {
-      secret_id = "${var.environment}_FEED_REQUEST_GITHUB_TOKEN"
-    }
-    "FEED_REQUEST_SLACK_WEBHOOK_URL" = {
-      secret_id = "${var.environment}_FEED_REQUEST_SLACK_WEBHOOK_URL"
-    }
-  } : {}
+  # Secrets used to open a GitHub issue and post a Slack message for each feed request. They are created
+  # below from the values the deployer loads from 1Password, only when notifications are enabled.
+  feed_request_secrets = var.feed_request_notifications_enabled ? toset([
+    "FEED_REQUEST_GITHUB_TOKEN",
+    "FEED_REQUEST_SLACK_WEBHOOK_URL",
+  ]) : toset([])
+  feed_request_secret_values = {
+    "FEED_REQUEST_GITHUB_TOKEN"      = var.feed_request_github_token
+    "FEED_REQUEST_SLACK_WEBHOOK_URL" = var.feed_request_slack_webhook_url
+  }
   #  DEV and QA use the vpc connector
   vpc_connector_name = lower(var.environment) == "dev" ? "vpc-connector-qa" : "vpc-connector-${lower(var.environment)}"
   vpc_connector_project = lower(var.environment) == "dev" ? "mobility-feeds-qa" : var.project_id
@@ -179,8 +179,9 @@ resource "google_cloud_run_v2_service" "mobility-feed-api" {
           name = env.key
           value_source {
             secret_key_ref {
-              secret  = "${upper(var.environment)}_${env.key}"
-              version = "latest"
+              secret = google_secret_manager_secret.feed_request[env.key].secret_id
+              # Not "latest": a new value must change the service, so that a deploy picks it up.
+              version = google_secret_manager_secret_version.feed_request[env.key].version
             }
           }
         }
@@ -193,6 +194,9 @@ resource "google_cloud_run_v2_service" "mobility-feed-api" {
       }
     }
   }
+
+  # A new revision only starts if the service account can already read its secrets.
+  depends_on = [google_secret_manager_secret_iam_member.policy]
 }
 
 # Remove authentication from API endpoints
@@ -211,13 +215,42 @@ resource "google_cloud_run_service_iam_policy" "noauth" {
   policy_data = data.google_iam_policy.noauth.policy_data
 }
 
+resource "google_secret_manager_secret" "feed_request" {
+  for_each = local.feed_request_secrets
+
+  project   = var.project_id
+  secret_id = "${upper(var.environment)}_${each.key}"
+  replication {
+    auto {}
+  }
+}
+
+resource "google_secret_manager_secret_version" "feed_request" {
+  for_each = local.feed_request_secrets
+
+  secret          = google_secret_manager_secret.feed_request[each.key].id
+  secret_data     = local.feed_request_secret_values[each.key]
+  deletion_policy = "DELETE" # Destroy old version when replaced to reduce cost
+
+  lifecycle {
+    # The running revision reads the old version until the service moves to the new one.
+    create_before_destroy = true
+    precondition {
+      condition     = local.feed_request_secret_values[each.key] != ""
+      error_message = "${each.key} is empty: check its 1Password reference in api-deployer.yml, or disable feed request notifications."
+    }
+  }
+}
+
 resource "google_secret_manager_secret_iam_member" "policy" {
-  for_each = merge(local.env, local.feed_request_secrets)
+  for_each = setunion(keys(local.env), local.feed_request_secrets)
 
   project = var.project_id
   secret_id = "${upper(var.environment)}_${each.key}"
   role = "roles/secretmanager.secretAccessor"
   member =  "serviceAccount:${google_service_account.containers_service_account.email}"
+
+  depends_on = [google_secret_manager_secret.feed_request]
 }
 
 

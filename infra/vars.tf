@@ -109,6 +109,20 @@ variable "feed_request_issue_title_prefix" {
     default     = ""
 }
 
+variable "feed_request_github_token" {
+    type        = string
+    description = "GitHub token that opens the feed request issues. Required when feed_request_notifications_enabled is true."
+    sensitive   = true
+    default     = ""
+}
+
+variable "feed_request_slack_webhook_url" {
+    type        = string
+    description = "Slack webhook URL that announces the feed requests. Required when feed_request_notifications_enabled is true."
+    sensitive   = true
+    default     = ""
+}
+
 variable "user_data_retention_days" {
     type        = number
     description = "Days a user's datasets, tasks and their files are kept after they are created"

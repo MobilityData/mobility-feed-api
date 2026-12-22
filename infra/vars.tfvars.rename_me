@@ -30,3 +30,5 @@ brevo_api_announcements_list_id = {{BREVO_API_ANNOUNCEMENTS_LIST_ID}}
 
 feed_request_notifications_enabled = {{FEED_REQUEST_NOTIFICATIONS_ENABLED}}
 feed_request_issue_title_prefix = {{FEED_REQUEST_ISSUE_TITLE_PREFIX}}
+feed_request_github_token = {{FEED_REQUEST_GITHUB_TOKEN}}
+feed_request_slack_webhook_url = {{FEED_REQUEST_SLACK_WEBHOOK_URL}}

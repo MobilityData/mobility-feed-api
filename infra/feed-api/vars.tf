@@ -51,13 +51,27 @@ variable "brevo_api_announcements_list_id" {
 
 variable "feed_request_notifications_enabled" {
   type        = bool
-  description = "Whether feed requests open a GitHub issue and post a Slack message. Needs the FEED_REQUEST_GITHUB_TOKEN and FEED_REQUEST_SLACK_WEBHOOK_URL secrets."
+  description = "Whether feed requests open a GitHub issue and post a Slack message."
   default     = false
 }
 
 variable "feed_request_issue_title_prefix" {
   type        = string
   description = "Text put before the title of feed request GitHub issues and Slack messages, e.g. [TEST-IGNORE]. Empty in prod."
+  default     = ""
+}
+
+variable "feed_request_github_token" {
+  type        = string
+  description = "GitHub token that opens the feed request issues. Required when feed_request_notifications_enabled is true."
+  sensitive   = true
+  default     = ""
+}
+
+variable "feed_request_slack_webhook_url" {
+  type        = string
+  description = "Slack webhook URL that announces the feed requests. Required when feed_request_notifications_enabled is true."
+  sensitive   = true
   default     = ""
 }
 
