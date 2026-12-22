@@ -353,7 +353,7 @@ jobs:
           echo "FEED_REQUEST_ISSUE_TITLE_PREFIX=${{ inputs.FEED_REQUEST_ISSUE_TITLE_PREFIX }}" >> $GITHUB_ENV
 
       - name: Load secret from 1Password
-        uses: 1password/load-secrets-action@v4
+        uses: 1password/load-secrets-action@v5.0.2
         with:
           export-env: true
         env:
@@ -364,7 +364,7 @@ jobs:
 
       - name: Load website revalidation secret from 1Password
         if: ${{ inputs.WEB_APP_REVALIDATE_SECRET_1PASSWORD != '' }}
-        uses: 1password/load-secrets-action@v4
+        uses: 1password/load-secrets-action@v5.0.2
         with:
           export-env: true
         env:
@@ -373,7 +373,7 @@ jobs:
 
       - name: Load feed request notification secrets from 1Password
         if: ${{ inputs.FEED_REQUEST_NOTIFICATIONS_ENABLED == 'true' }}
-        uses: 1password/load-secrets-action@v4
+        uses: 1password/load-secrets-action@v5.0.2
         with:
           export-env: true
         env:
