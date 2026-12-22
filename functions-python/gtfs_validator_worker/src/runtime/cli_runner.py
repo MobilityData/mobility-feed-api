@@ -14,6 +14,7 @@
 #  limitations under the License.
 #
 import errno
+import json
 import shutil
 import signal
 import subprocess
@@ -31,6 +32,13 @@ SYSTEM_ERRORS = "system_errors.json"
 OUTPUT_FILES = (REPORT_JSON, REPORT_HTML, SYSTEM_ERRORS)
 
 LOG_TAIL_BYTES = 16 * 1024
+NO_SPACE = "no space left on device"
+# The CLI logs these when it cannot write a report, and still exits 0.
+WRITE_FAILURES = (
+    "error creating json report",
+    "cannot store report files",
+    "error creating output directory",
+)
 DEFAULT_TICK_SECONDS = 60
 
 
@@ -130,7 +138,35 @@ def _tail(path: Path) -> str:
         return ""
 
 
-def _raise_for_failure(exit_code: int, log_tail: str, output_dir: Path) -> None:
+def _log_markers(path: Path) -> set:
+    """Which of NO_SPACE and WRITE_FAILURES appear anywhere in the log."""
+    found = set()
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as log:
+            for line in log:
+                lowered = line.lower()
+                found.update(m for m in (NO_SPACE, *WRITE_FAILURES) if m in lowered)
+    except OSError:
+        pass
+    return found
+
+
+def _is_valid_json(path: Path) -> bool:
+    try:
+        with open(path, "rb") as report:
+            json.load(report)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _raise_for_failure(
+    exit_code: int,
+    log_tail: str,
+    output_dir: Path,
+    markers: frozenset = frozenset(),
+    invalid: tuple = (),
+) -> None:
     lowered = log_tail.lower()
     if "outofmemoryerror" in lowered:
         # A MemoryError, so `sizing.classify_failure` reads it as a resource failure.
@@ -139,8 +175,17 @@ def _raise_for_failure(exit_code: int, log_tail: str, output_dir: Path) -> None:
         # Not killed by us (the deadline raises before this), so by the kernel: the
         # container hit its memory limit outside the heap.
         raise MemoryError("JVM killed by the kernel, likely out of container memory")
-    if "no space left on device" in lowered:
+    if NO_SPACE in lowered or NO_SPACE in markers:
         raise OSError(errno.ENOSPC, "Volume full while validating")
+    if exit_code == 0:
+        problems = sorted(markers & set(WRITE_FAILURES)) + [
+            f"{name} is not valid JSON" for name in invalid
+        ]
+        if not (output_dir / REPORT_JSON).exists():
+            problems.append(f"no {REPORT_JSON}")
+        raise ValidatorFailed(
+            f"Validator could not write its reports: {'; '.join(problems)}"
+        )
     # A report written before a non-zero exit may be partial, so it is never published.
     missing = "" if (output_dir / REPORT_JSON).exists() else f" and no {REPORT_JSON}"
     raise ValidatorFailed(
@@ -216,9 +261,23 @@ def run_validator(
     result.files = {
         name: output_dir / name for name in OUTPUT_FILES if (output_dir / name).exists()
     }
-    if exit_code != 0 or not (output_dir / REPORT_JSON).exists():
+    # Truncated JSON is dropped, so a failed run never publishes it.
+    invalid = tuple(
+        name
+        for name in (REPORT_JSON, SYSTEM_ERRORS)
+        if name in result.files and not _is_valid_json(result.files[name])
+    )
+    for name in invalid:
+        del result.files[name]
+    markers = frozenset(_log_markers(log_path))
+    if (
+        exit_code != 0
+        or REPORT_JSON not in result.files
+        or invalid
+        or markers & set(WRITE_FAILURES)
+    ):
         try:
-            _raise_for_failure(exit_code, _tail(log_path), output_dir)
+            _raise_for_failure(exit_code, _tail(log_path), output_dir, markers, invalid)
         except Exception as error:
             # The peaks matter most for a failed run: they show how far it got.
             error.run_result = result

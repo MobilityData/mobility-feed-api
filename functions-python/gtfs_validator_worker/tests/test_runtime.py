@@ -59,6 +59,21 @@ if mode == "unreadable":
     for name in ("report.json", "report.html", "system_errors.json"):
         (out / name).write_text("{{}}")
     sys.exit(255)
+if mode == "truncated":
+    (out / "report.json").write_text('{{"notices": [')
+    (out / "report.html").write_text("<html>")
+    (out / "system_errors.json").write_text('{{"notices": [')
+    sys.exit(0)
+if mode == "write_error":
+    for name in ("report.json", "report.html", "system_errors.json"):
+        (out / name).write_text("{{}}")
+    print("SEVERE: Cannot store report files")
+    sys.exit(0)
+if mode == "write_enospc":
+    (out / "report.json").write_text("{{}}")
+    print("SEVERE: Error creating JSON report")
+    print("java.io.IOException: No space left on device")
+    sys.exit(0)
 if mode == "partial":
     (out / "report.json").write_text("{{}}")
     print("could not write the HTML report")
@@ -230,6 +245,26 @@ def test_other_failure(tmp_path):
 def test_non_zero_exit_with_a_report_is_a_failure(tmp_path):
     with pytest.raises(ValidatorFailed, match="exited with 1:"):
         _run(tmp_path, "partial")
+
+
+def test_truncated_json_with_exit_zero_is_a_failure(tmp_path):
+    with pytest.raises(
+        ValidatorFailed, match="report.json is not valid JSON"
+    ) as raised:
+        _run(tmp_path, "truncated")
+    # Never published: the failure path only uploads system_errors, and it is dropped too.
+    assert set(raised.value.run_result.files) == {"report.html"}
+
+
+def test_a_logged_write_error_with_exit_zero_is_a_failure(tmp_path):
+    with pytest.raises(ValidatorFailed, match="cannot store report files"):
+        _run(tmp_path, "write_error")
+
+
+def test_a_full_volume_while_writing_reports_is_enospc(tmp_path):
+    with pytest.raises(OSError) as raised:
+        _run(tmp_path, "write_enospc")
+    assert raised.value.errno == errno.ENOSPC
 
 
 def test_a_failure_carries_the_files_it_wrote(tmp_path):
