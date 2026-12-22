@@ -1759,6 +1759,7 @@ resource "google_cloudfunctions2_function" "parquet_build_trigger" {
     google_service_account_iam_member.functions_act_as_user_data,
     google_cloudfunctions2_function.parquet_builder,
     terraform_data.parquet_builder_volume_mount,
+    google_cloud_run_v2_service.gtfs_validator,
   ]
   event_trigger {
     trigger_region        = var.gcp_region
@@ -1790,6 +1791,12 @@ resource "google_cloudfunctions2_function" "parquet_build_trigger" {
       PARQUET_BUILDER_QUEUE_S   = google_cloud_tasks_queue.parquet_builder_task_queue["s"].name
       PARQUET_BUILDER_QUEUE_M   = google_cloud_tasks_queue.parquet_builder_task_queue["m"].name
       PARQUET_BUILDER_QUEUE_L   = google_cloud_tasks_queue.parquet_builder_task_queue["l"].name
+      # Garage validations are queued on the GTFS validator worker, addressed by its
+      # deterministic Cloud Run URL.
+      GTFS_VALIDATOR_QUEUE_S = google_cloud_tasks_queue.gtfs_validator_task_queue["s"].name
+      GTFS_VALIDATOR_QUEUE_M = google_cloud_tasks_queue.gtfs_validator_task_queue["m"].name
+      GTFS_VALIDATOR_QUEUE_L = google_cloud_tasks_queue.gtfs_validator_task_queue["l"].name
+      PROJECT_NUMBER         = data.google_project.project.number
     }
     available_memory                 = local.function_parquet_build_trigger_config.memory
     timeout_seconds                  = local.function_parquet_build_trigger_config.timeout
@@ -2430,10 +2437,13 @@ resource "google_cloud_run_v2_service" "gtfs_validator" {
   # Cloud Tasks counts as internal traffic.
   ingress             = "INGRESS_TRAFFIC_INTERNAL_ONLY"
   deletion_protection = false
-  depends_on          = [google_secret_manager_secret_iam_member.secret_iam_member]
+  depends_on = [
+    google_secret_manager_secret_iam_member.secret_iam_member,
+    google_service_account_iam_member.functions_act_as_user_data,
+  ]
 
   # Invoked by Cloud Tasks as this same service account, which has run.invoker
-  # project-wide (google_project_iam_member.invoking).
+  # project-wide (google_project_iam_member.invoking), on both of its routes.
   template {
     service_account                  = google_service_account.functions_service_account.email
     max_instance_request_concurrency = 1
@@ -2505,6 +2515,20 @@ resource "google_cloud_run_v2_service" "gtfs_validator" {
         name  = "PROCESS_VALIDATION_REPORT_QUEUE"
         value = google_cloud_tasks_queue.cloud_tasks_2x_rate_queue.name
       }
+      # Garage validations read the user's upload and write to the task outputs bucket, as
+      # the user data service account, which holds the object permissions on both.
+      env {
+        name  = "USER_DATASETS_BUCKET_NAME"
+        value = var.user_datasets_bucket_name
+      }
+      env {
+        name  = "USER_TASK_OUTPUTS_BUCKET_NAME"
+        value = var.user_task_outputs_bucket_name
+      }
+      env {
+        name  = "USER_DATA_SERVICE_ACCOUNT"
+        value = var.user_data_service_account_email
+      }
       # The worker re-queues a run one size up after running out of memory or disk.
       dynamic "env" {
         for_each = local.gtfs_validator_sizes
@@ -2518,6 +2542,15 @@ resource "google_cloud_run_v2_service" "gtfs_validator" {
         value_source {
           secret_key_ref {
             secret  = "${upper(var.environment)}_FEEDS_DATABASE_URL"
+            version = "latest"
+          }
+        }
+      }
+      env {
+        name = "USERS_DATABASE_URL"
+        value_source {
+          secret_key_ref {
+            secret  = "${upper(var.environment)}_USERS_DATABASE_URL"
             version = "latest"
           }
         }

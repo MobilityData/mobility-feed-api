@@ -1,12 +1,13 @@
 openapi: 3.0.0
 info:
-  version: 0.4.0
+  version: 0.5.0
   title: Mobility Database Garage API
   description: |
     API for a user's datasets in the GTFS Garage. See [https://mobilitydatabase.org/](https://mobilitydatabase.org/).
 
     A dataset is a GTFS file a user uploads to the Garage. The service converts it to Parquet and returns
-    public URLs to read the result: anyone with a URL can read the file until the dataset expires. Uploads go
+    public URLs to read the result: anyone with a URL can read the file until the dataset expires. A dataset can
+    also be validated with the GTFS validator, whose reports are returned the same way. Uploads go
     straight to storage through a signed URL and never pass through this API; the uploaded file is never
     readable.
 
@@ -76,7 +77,9 @@ paths:
         `size_bytes`.
 
         The dataset starts as `pending_upload`, and its conversion starts on its own once the upload finishes.
-        Follow its status with `GET /v1/garage/datasets/{id}`. If the upload URL expires before the upload
+        Follow its status with `GET /v1/garage/datasets/{id}`. When `validate` is true, the dataset is also
+        validated once uploaded, alongside the conversion; see `validation`. When `validate` is not given, the
+        user's `auto_validate` preference decides. If the upload URL expires before the upload
         finishes, delete the dataset and call this endpoint again.
 
         The upload URL cannot replace a file once it is uploaded. A failed upload can be retried with the same
@@ -107,6 +110,103 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+
+  /v1/garage/datasets/{id}:validate:
+    parameters:
+      - $ref: "#/components/parameters/dataset_id"
+    post:
+      summary: Validate a dataset
+      description: |
+        Validates one of the user's datasets with the GTFS validator, in the background. Follow it with
+        `GET /v1/garage/datasets/{id}` until `validation.status` is `completed` or `failed`. Does nothing when the
+        dataset already has a report from the current validator version, or is being validated. A dataset still
+        waiting for its upload is validated once the upload finishes.
+      operationId: validateUserDataset
+      tags:
+        - "garage"
+      security:
+        - Authentication: []
+      responses:
+        "200":
+          description: The dataset, with its `validation`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserDataset"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          description: The validation could not be started. Nothing was queued; ask again later.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /v1/garage/preferences:
+    get:
+      summary: Get the user's Garage preferences
+      description: |
+        Returns the user's Garage preferences. A preference that is not available to the user is left out.
+      operationId: getGaragePreferences
+      tags:
+        - "garage"
+      security:
+        - Authentication: []
+      responses:
+        "200":
+          description: The user's Garage preferences.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GaragePreferences"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    patch:
+      summary: Update the user's Garage preferences
+      description: |
+        Sets the preferences given and leaves the others unchanged. Returns all of the user's Garage preferences.
+      operationId: updateGaragePreferences
+      tags:
+        - "garage"
+      security:
+        - Authentication: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GaragePreferences"
+      responses:
+        "200":
+          description: The user's Garage preferences, after the update.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GaragePreferences"
+        "400":
+          description: A preference was given a value of the wrong type.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: |
+            This feature is not available to the user, or one of the preferences given is not available to the
+            user.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /v1/garage/datasets/{id}:
     parameters:
@@ -365,6 +465,68 @@ components:
             is `ready`; never set in the dataset list.
           allOf:
             - $ref: "#/components/schemas/UserDatasetFiles"
+        validation:
+          description: The dataset's validation with the GTFS validator. Null when it was never asked for.
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/UserDatasetValidation"
+
+    UserDatasetValidation:
+      type: object
+      description: |
+        The validation of a dataset with the GTFS validator. The report URLs are public and set when the status is
+        `completed`: anyone with a URL can read the report until the dataset expires.
+      required:
+        - status
+      properties:
+        status:
+          $ref: "#/components/schemas/UserDatasetValidationStatus"
+        validator_version:
+          type: string
+          nullable: true
+          description: The version of the GTFS validator that wrote the report. Set when the status is `completed`.
+          example: 9.0.1
+        report_json_url:
+          type: string
+          format: uri
+          nullable: true
+          description: URL of the validation report in JSON. Set when the status is `completed`.
+        report_html_url:
+          type: string
+          format: uri
+          nullable: true
+          description: URL of the validation report in HTML. Set when the status is `completed`.
+        error:
+          type: string
+          nullable: true
+          description: Why the validation failed. Set when the status is `failed`.
+
+    UserDatasetValidationStatus:
+      type: string
+      description: |
+        Where the validation stands:
+        * `pending` - waiting for the dataset's upload to finish, or for the validation to start.
+        * `running` - being validated.
+        * `completed` - validated; its reports can be read.
+        * `failed` - the validation failed and will not be retried; see `error`. Asking again starts a new one.
+      enum:
+        - pending
+        - running
+        - completed
+        - failed
+
+    GaragePreferences:
+      type: object
+      description: |
+        The user's Garage preferences. A preference that is not available to the user is left out of a response,
+        and cannot be set.
+      properties:
+        auto_validate:
+          type: boolean
+          description: |
+            Whether each dataset the user uploads is validated with the GTFS validator, unless the upload says
+            otherwise. Defaults to false.
+          example: false
 
     UserDatasetStatus:
       type: string
@@ -401,6 +563,12 @@ components:
           description: |
             The size of the file to upload, in bytes. The upload must send a file of exactly this size.
           example: 10485760
+        validate:
+          type: boolean
+          description: |
+            Whether to validate the dataset with the GTFS validator once it is uploaded. When not given, the user's
+            `auto_validate` preference decides.
+          example: true
 
     UploadUserDatasetResponse:
       type: object

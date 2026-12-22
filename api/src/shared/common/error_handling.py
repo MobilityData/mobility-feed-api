@@ -37,6 +37,14 @@ user_dataset_conversion_failed: Final[str] = "The dataset could not be converted
 user_dataset_too_large: Final[str] = "The file is larger than the allowed upload size."
 gtfs_dataset_not_found: Final[str] = "GTFS dataset not found."
 parquet_conversion_not_started: Final[str] = "The conversion could not be started. Try again later."
+user_dataset_validation_failed: Final[str] = "The dataset could not be validated."
+validation_not_started: Final[str] = "The validation could not be started. Try again later."
+validation_not_permitted: Final[str] = (
+    "Validating datasets is available to selected users only. "
+    "To request access or learn more, contact us at api@mobilitydata.org"
+)
+preference_not_permitted: Final[str] = "The preference '{}' is not available to the user."
+preference_wrong_type: Final[str] = "The preference '{}' must be a {}."
 
 
 class InternalHTTPException(Exception):

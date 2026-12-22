@@ -827,3 +827,219 @@ class TestCatalogDatasets(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.trigger()
         self.assertEqual(self.status(), ["failed"])
+
+
+class TestValidation(TriggerTestCase):
+    """A dataset with a `garage_validation` task is validated alongside its conversion."""
+
+    def setUp(self):
+        super().setUp()
+        self.validation_id = str(uuid.uuid4())
+        with UsersDatabase().start_db_session() as session:
+            dataset = session.get(UserDataset, self.dataset_id)
+            session.add(
+                UserTask(
+                    id=self.validation_id,
+                    user_id=self.user_id,
+                    kind="garage_validation",
+                    datasets=[dataset],
+                )
+            )
+        self.validate = MagicMock()
+        patcher = patch.object(
+            main, "create_http_gtfs_validator_user_task", self.validate
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def tearDown(self):
+        super().tearDown()
+        with Database().start_db_session() as session:
+            for model in (TaskExecutionLog, TaskExecutionAttempt):
+                session.query(model).filter(
+                    model.entity_id == self.validation_id
+                ).delete(synchronize_session=False)
+
+    def validation_row(self):
+        with Database().start_db_session() as session:
+            row = (
+                session.query(TaskExecutionLog)
+                .filter(TaskExecutionLog.entity_id == self.validation_id)
+                .one_or_none()
+            )
+            return (row.run_id, row.status, row.metadata_) if row else None
+
+    def track(self, status, metadata=None, idle=timedelta(0)):
+        tracker = main.TaskExecutionTracker(
+            task_name="garage_validation",
+            run_id="garage_validation",
+            db_session=None,
+        )
+        with Database().start_db_session() as session:
+            tracker.db_session = session
+            tracker.start_run()
+            tracker.mark_triggered(self.validation_id, metadata=metadata)
+            session.query(TaskExecutionLog).filter(
+                TaskExecutionLog.entity_id == self.validation_id
+            ).update(
+                {
+                    "status": status,
+                    "triggered_at": datetime.now(timezone.utc).replace(tzinfo=None)
+                    - idle,
+                },
+                synchronize_session=False,
+            )
+
+    def request(self, validate=False):
+        payload = {"user_dataset_id": self.dataset_id}
+        if validate:
+            payload["validate"] = True
+        return main.parquet_build_trigger(_event(payload))
+
+    def test_an_upload_starts_the_conversion_and_the_validation(self):
+        self.assertEqual(
+            main.parquet_build_trigger(_upload_event(self.user_id, self.dataset_id)),
+            "started",
+        )
+        self.enqueue.assert_called_once()
+        self.validate.assert_called_once()
+        self.assertEqual(self.validate.call_args.args, (self.validation_id,))
+        self.assertEqual(self.validate.call_args.kwargs["size"], Size.S)
+        self.assertEqual(
+            self.validation_row(), ("garage_validation", "triggered", {"size": "s"})
+        )
+
+    def test_sized_by_the_total_uncompressed_size(self):
+        with patch.object(
+            main, "_archive_bytes", return_value=(500_000_000, 800_000_000)
+        ):
+            self.request()
+        self.assertEqual(self.validate.call_args.kwargs["size"], Size.M)
+
+    def test_a_started_validation_is_not_started_again(self):
+        self.request()
+        self.request()
+        self.validate.assert_called_once()
+
+    def test_a_finished_validation_is_left_alone_without_the_users_request(self):
+        self.track("completed")
+        self.request()
+        self.validate.assert_not_called()
+
+    def test_the_users_request_validates_again(self):
+        self.track("completed")
+        self.assertEqual(self.request(validate=True), "restarted")
+        self.validate.assert_called_once()
+        self.enqueue.assert_not_called()
+        self.assertEqual(self.validation_row()[1], "triggered")
+
+    def test_the_users_request_retries_a_final_failure(self):
+        self.track("failed", metadata={"final": True})
+        self.assertEqual(self.request(validate=True), "restarted")
+        self.validate.assert_called_once()
+
+    def test_the_users_request_leaves_a_running_validation_alone(self):
+        self.track("in_progress")
+        self.assertEqual(self.request(validate=True), "already started")
+        self.validate.assert_not_called()
+
+    def test_a_stalled_validation_restarts_one_size_up(self):
+        self.track("in_progress", metadata={"size": "s"}, idle=timedelta(hours=2))
+        self.request()
+        self.assertEqual(self.validate.call_args.kwargs["size"], Size.M)
+
+    def test_a_validation_that_keeps_stalling_fails_for_good(self):
+        for _ in range(main.validator_policy.MAX_ATTEMPTS):
+            self.track("in_progress", metadata={"size": "s"}, idle=timedelta(hours=2))
+            self.request()
+        self.assertEqual(
+            self.validate.call_count, main.validator_policy.MAX_ATTEMPTS - 1
+        )
+        _, status, metadata = self.validation_row()
+        self.assertEqual((status, metadata), ("failed", {"final": True}))
+
+    def start_validation(self):
+        """The validation's own outcome; a plain request returns the conversion's."""
+        return main.start_user_dataset_validation(
+            main.UserDatasetRequest(self.dataset_id)
+        )
+
+    def attempts(self):
+        with Database().start_db_session() as session:
+            return (
+                session.query(TaskExecutionAttempt)
+                .filter(TaskExecutionAttempt.entity_id == self.validation_id)
+                .count()
+            )
+
+    def test_a_validation_waiting_in_the_queue_is_sent_again_without_counting(self):
+        for _ in range(main.validator_policy.MAX_ATTEMPTS + 1):
+            self.track("triggered", metadata={"size": "m"}, idle=timedelta(hours=2))
+            self.assertEqual(self.start_validation(), "requeued")
+        self.assertEqual(
+            self.validate.call_count, main.validator_policy.MAX_ATTEMPTS + 1
+        )
+        self.assertEqual(
+            {call.kwargs["size"] for call in self.validate.call_args_list}, {Size.M}
+        )
+        self.assertEqual(self.attempts(), 0)
+        self.assertEqual(self.validation_row()[1], "triggered")
+
+    def test_the_users_request_after_a_final_failure_starts_a_new_round(self):
+        for _ in range(main.validator_policy.MAX_ATTEMPTS):
+            self.track("in_progress", metadata={"size": "s"}, idle=timedelta(hours=2))
+            self.request()
+        self.assertEqual(self.validation_row()[1], "failed")
+
+        self.assertEqual(self.request(validate=True), "restarted")
+        metadata = self.validation_row()[2]
+        self.assertIn(main.validator_policy.ROUND_STARTED_KEY, metadata)
+
+        # A stall in the new round is its first, not one more than the cap.
+        self.track("in_progress", metadata=metadata, idle=timedelta(hours=2))
+        self.assertEqual(self.start_validation(), "restarted")
+        _, status, after = self.validation_row()
+        self.assertEqual(status, "triggered")
+        self.assertEqual(
+            after[main.validator_policy.ROUND_STARTED_KEY],
+            metadata[main.validator_policy.ROUND_STARTED_KEY],
+        )
+
+    def test_nothing_before_the_upload(self):
+        self.blob._payload = None
+        self.assertEqual(self.request(validate=True), "not uploaded")
+        self.validate.assert_not_called()
+
+    def test_a_failed_enqueue_leaves_the_validation_startable(self):
+        self.validate.side_effect = RuntimeError("queue down")
+        with self.assertRaises(RuntimeError):
+            self.request(validate=True)
+        self.assertIsNone(self.validation_row())
+        self.validate.side_effect = None
+        self.assertEqual(self.request(validate=True), "started")
+
+
+class TestValidationRequests(unittest.TestCase):
+    def test_a_validation_request_names_the_dataset(self):
+        request = main.parse_request(
+            {"user_dataset_id": "d", "validate": True}, {}, UPLOADS
+        )
+        self.assertEqual(request, main.UserDatasetRequest("d", revalidate=True))
+
+    def test_a_plain_request_does_not_revalidate(self):
+        request = main.parse_request({"user_dataset_id": "d"}, {}, UPLOADS)
+        self.assertFalse(request.revalidate)
+
+    def test_a_dataset_without_a_validation_task(self):
+        with patch.object(main, "_user_task", return_value=None):
+            self.assertEqual(
+                main.start_user_dataset_validation(
+                    main.UserDatasetRequest("d"), db_session=MagicMock()
+                ),
+                "no validation",
+            )
+
+    def test_the_archive_total(self):
+        self.assertEqual(
+            main._archive_bytes(FakeBlob(_zip(10, 5000, 30))), (5000, 5040)
+        )

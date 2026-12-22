@@ -115,3 +115,33 @@ def test_a_catalog_request_without_a_topic_raises(monkeypatch, publisher):
     with pytest.raises(RuntimeError):
         conversion_requests.request_catalog_conversion("mdb-1210-202402121801")
     publisher.publish.assert_not_called()
+
+
+def test_a_validation_request_asks_to_validate_the_dataset(publisher):
+    conversion_requests.request_validation("dataset-1")
+    topic_path, data = publisher.publish.call_args.args
+    assert topic_path == TOPIC
+    assert json.loads(data) == {"user_dataset_id": "dataset-1", "validate": True}
+
+
+def test_a_validation_request_is_sent_once_per_interval_apart_from_conversions(publisher):
+    conversion_requests.request_validation("dataset-1")
+    conversion_requests.request_validation("dataset-1")
+    with _uploaded(LONG_AGO):
+        conversion_requests.request_conversion("user-1", "dataset-1")
+    assert publisher.publish.call_count == 2
+
+
+def test_a_validation_request_that_fails_raises_and_can_be_retried(publisher):
+    publisher.publish.return_value.result.side_effect = [TimeoutError(), None]
+    with pytest.raises(TimeoutError):
+        conversion_requests.request_validation("dataset-1")
+    conversion_requests.request_validation("dataset-1")
+    assert publisher.publish.call_count == 2
+
+
+def test_a_validation_request_without_a_topic_raises(monkeypatch, publisher):
+    monkeypatch.delenv(conversion_requests.TOPIC_ENV)
+    with pytest.raises(RuntimeError):
+        conversion_requests.request_validation("dataset-1")
+    publisher.publish.assert_not_called()

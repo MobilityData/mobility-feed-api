@@ -47,4 +47,7 @@
     <!-- Add user_dataset, user_task and user_task_dataset: users' uploaded datasets and the tasks that
          process them, starting with the GTFS Garage conversion (issue #1900). -->
     <include file="changes_user/feat_1900.sql" relativeToChangelogFile="true"/>
+    <!-- Add preference and user_preference (per-user options), register garage.auto_validate,
+         and allow garage_validation user tasks: validation of Garage uploads. -->
+    <include file="changes_user/feat_user_preferences.sql" relativeToChangelogFile="true"/>
 </databaseChangeLog>

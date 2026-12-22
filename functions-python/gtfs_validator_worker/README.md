@@ -20,6 +20,22 @@ When the validator exits with an error (an unreadable archive, for example), onl
 Skips datasets that already have all three files. Always answers 200: failures are
 recorded in `task_execution_attempt` (`task_name` `gtfs_validation`, `run_id` the version).
 
+`POST /tasks/validate-user-dataset`, for a dataset a user uploaded to the Garage:
+
+```json
+{"user_task_id": "3f1c2d9e-8b7a-4c5d-9e0f-1a2b3c4d5e6f", "variant_basis": "auto"}
+```
+
+Validates the upload's `source.zip` from the user datasets bucket and writes the same three
+files to the task's folder in the user task outputs bucket, then records them in
+`user_task_file`, so deleting the dataset removes them. No catalog database writes and no
+`process-validation-report`. Does nothing when the task already has a report from this
+version. Tracked in `task_execution_log` as `garage_validation`, run `garage_validation`,
+entity the user task id, which is what the Garage API reads; the version is in the
+metadata. Queued by `parquet_build_trigger`, on the upload's notification or the user's
+request, on the size its total uncompressed size picks. A resource failure is re-queued one
+size up; any other failure is final.
+
 `GET /version` returns the validator version. `GET /health` returns ok.
 
 ## Worker sizes

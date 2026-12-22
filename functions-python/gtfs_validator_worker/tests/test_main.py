@@ -80,3 +80,29 @@ def test_unexpected_errors_are_still_200():
         )
     assert response.status_code == 200
     assert response.json()["status"] == "error"
+
+
+def test_runs_the_user_dataset_task():
+    with patch.object(
+        main, "_validate_user_dataset", return_value={"status": "success"}
+    ) as run:
+        response = client.post(
+            "/tasks/validate-user-dataset",
+            json={"user_task_id": "task-1", "variant_basis": "auto"},
+        )
+    assert response.status_code == 200
+    assert response.json() == {"status": "success"}
+    task = run.call_args.args[0]
+    assert (task.user_task_id, task.variant_basis) == ("task-1", "auto")
+
+
+def test_user_dataset_errors_are_still_200():
+    with patch.object(
+        main, "_validate_user_dataset", side_effect=RuntimeError("db down")
+    ):
+        response = client.post(
+            "/tasks/validate-user-dataset", json={"user_task_id": "task-1"}
+        )
+    assert response.status_code == 200
+    assert response.json()["status"] == "error"
+    assert response.json()["user_task"] == "task-1"

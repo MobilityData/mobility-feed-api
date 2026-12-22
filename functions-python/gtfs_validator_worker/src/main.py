@@ -32,6 +32,7 @@ from runtime.budget import compute_heap_budget
 from runtime.version import read_jar_version
 from shared.database.database import with_db_session
 from shared.helpers.logger import init_logger
+from user_dataset_task import UserDatasetTask, validate_user_dataset
 
 
 def _init_logging() -> None:
@@ -73,6 +74,11 @@ class ValidateDatasetRequest(BaseModel):
     override: Optional[str] = None
 
 
+class ValidateUserDatasetRequest(BaseModel):
+    user_task_id: str
+    variant_basis: Optional[str] = None
+
+
 @app.get("/version")
 def version() -> dict:
     """Same shape as the web validator's `/version`, so callers can switch over."""
@@ -108,3 +114,23 @@ def validate_dataset_task(request: ValidateDatasetRequest) -> dict:
     except Exception as error:
         logging.exception("Validation of %s failed", request.dataset_id)
         return {"status": "error", "dataset": request.dataset_id, "error": repr(error)}
+
+
+@with_db_session
+def _validate_user_dataset(task: UserDatasetTask, db_session=None) -> dict:
+    return validate_user_dataset(task, get_runtime(), db_session)
+
+
+@app.post("/tasks/validate-user-dataset")
+def validate_user_dataset_task(request: ValidateUserDatasetRequest) -> dict:
+    """A Garage user's dataset, for its `garage_validation` user task. Always 200, as
+    `/tasks/validate-dataset`: failures are recorded and re-queued by the worker."""
+    try:
+        return _validate_user_dataset(UserDatasetTask(**request.model_dump()))
+    except Exception as error:
+        logging.exception("Validation of user task %s failed", request.user_task_id)
+        return {
+            "status": "error",
+            "user_task": request.user_task_id,
+            "error": repr(error),
+        }

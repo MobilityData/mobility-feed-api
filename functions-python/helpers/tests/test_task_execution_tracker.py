@@ -733,3 +733,36 @@ class TestGetEntityForUpdate(_ClaimTestCase):
             other.commit()
         finally:
             other.close()
+
+
+class TestAttemptsSinceSuccess(_ClaimTestCase):
+    def tearDown(self):
+        from shared.database_gen.sqlacodegen_models import TaskExecutionAttempt
+
+        self.session.query(TaskExecutionAttempt).filter(
+            TaskExecutionAttempt.task_name == CLAIM_TASK,
+            TaskExecutionAttempt.run_id == self.run_id,
+        ).delete(synchronize_session=False)
+        super().tearDown()
+
+    def _fail(self):
+        self.tracker.record_attempt(
+            self.entity,
+            status=STATUS_FAILED,
+            started_at=datetime.now(timezone.utc),
+        )
+        self.session.commit()
+
+    def test_counts_failures_since_the_last_success(self):
+        self._fail()
+        self._fail()
+        self.assertEqual(self.tracker.attempts_since_success(self.entity), 2)
+
+    def test_since_leaves_out_earlier_attempts(self):
+        self._fail()
+        self._fail()
+        since = datetime.now(timezone.utc)
+        self._fail()
+        self.assertEqual(
+            self.tracker.attempts_since_success(self.entity, since=since), 1
+        )

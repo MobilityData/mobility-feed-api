@@ -539,3 +539,42 @@ def test_validator_task_without_its_queue_raises():
     with patch.dict(os.environ, {}, clear=True):
         with pytest.raises(RuntimeError, match="GTFS_VALIDATOR_QUEUE_M"):
             create_http_gtfs_validator_task("mdb-1", "mdb-1-202601010000", Size.M)
+
+
+def test_validator_user_task_goes_to_the_user_dataset_route_of_its_size():
+    import json
+
+    from shared.helpers.sizing import Size
+    from utils import create_http_gtfs_validator_user_task
+
+    env = {
+        "GTFS_VALIDATOR_QUEUE_L": "queue-l",
+        "ENVIRONMENT": "dev",
+        "PROJECT_ID": "p",
+        "PROJECT_NUMBER": "123",
+        "GCP_REGION": "r",
+    }
+    with patch.dict(os.environ, env, clear=True), patch(
+        "google.cloud.tasks_v2.CloudTasksClient"
+    ), patch("shared.common.gcp_utils.create_http_task_with_name") as create:
+        create_http_gtfs_validator_user_task("task-1", Size.L, variant_basis="auto")
+
+    kwargs = create.call_args.kwargs
+    assert kwargs["queue_name"] == "queue-l"
+    assert kwargs["url"] == (
+        "https://gtfs-validator-l-dev-123.r.run.app/tasks/validate-user-dataset"
+    )
+    assert kwargs["oidc_audience"] == "https://gtfs-validator-l-dev-123.r.run.app"
+    assert json.loads(kwargs["body"]) == {
+        "user_task_id": "task-1",
+        "variant_basis": "auto",
+    }
+
+
+def test_validator_user_task_without_its_queue_raises():
+    from shared.helpers.sizing import Size
+    from utils import create_http_gtfs_validator_user_task
+
+    with patch.dict(os.environ, {}, clear=True):
+        with pytest.raises(RuntimeError, match="GTFS_VALIDATOR_QUEUE_S"):
+            create_http_gtfs_validator_user_task("task-1", Size.S)
