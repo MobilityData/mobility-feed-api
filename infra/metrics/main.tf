@@ -119,7 +119,7 @@ resource "google_cloudfunctions2_function" "gtfs_big_query_ingest" {
   service_config {
     environment_variables = {
       PROJECT_ID          = var.project_id
-      BUCKET_NAME         = data.google_storage_bucket.gtfs_datasets_bucket.name
+      BUCKET_NAME         = var.gtfs_datasets_storage_bucket
       DATASET_ID          = var.dataset_id
       TABLE_ID            = var.gtfs_table_id
       BQ_DATASET_LOCATION = var.gcp_region
@@ -217,7 +217,7 @@ resource "google_cloudfunctions2_function" "gtfs_validation_report_conversion" {
     }
     event_filters {
       attribute = "resourceName"
-      value     = "projects/_/buckets/mobilitydata-datasets-${var.environment}/objects/*/*/report_*.json"
+      value     = "projects/_/buckets/${var.gtfs_datasets_storage_bucket}/objects/*/*/report_*.json"
       operator = "match-path-pattern"
     }
   }
@@ -245,7 +245,7 @@ resource "google_cloudfunctions2_function" "gtfs_validation_report_conversion" {
     environment_variables = {
       PROJECT_ID          = var.project_id
       DATA_TYPE           = "gtfs"
-      BUCKET_NAME         = data.google_storage_bucket.gtfs_datasets_bucket.name
+      BUCKET_NAME         = var.gtfs_datasets_storage_bucket
       PYTHONNODEBUGRANGES = 0
     }
     dynamic "secret_environment_variables" {
@@ -290,7 +290,7 @@ resource "google_cloudfunctions2_function" "gtfs_validation_report_conversion_ba
     vpc_connector_egress_settings = "PRIVATE_RANGES_ONLY"
     environment_variables = {
       PROJECT_ID          = var.project_id
-      BUCKET_NAME         = data.google_storage_bucket.gtfs_datasets_bucket.name
+      BUCKET_NAME         = var.gtfs_datasets_storage_bucket
       DATA_TYPE           = "gtfs"
       PYTHONNODEBUGRANGES = 0
     }
@@ -543,15 +543,12 @@ resource "google_project_iam_member" "storage_object_creator_permissions" {
   role    = "roles/storage.objectAdmin"
   member  = "serviceAccount:${google_service_account.metrics_service_account.email}"
 }
-data "google_storage_bucket" "gtfs_datasets_bucket" {
-  name = "${var.gtfs_datasets_storage_bucket}-${var.environment}"
-}
 data "google_storage_bucket" "gbfs_snapshots_bucket" {
   name = "${var.gbfs_snapshots_storage_bucket}-${var.environment}"
 }
 
 resource "google_storage_bucket_iam_member" "datasets_bucket_functions_service_account" {
-  bucket = data.google_storage_bucket.gtfs_datasets_bucket.name
+  bucket = var.gtfs_datasets_storage_bucket
   role   = "roles/storage.admin"
   member = "serviceAccount:${google_service_account.metrics_service_account.email}"
 }

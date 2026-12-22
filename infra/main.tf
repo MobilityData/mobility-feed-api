@@ -60,6 +60,10 @@ locals {
     "vpcaccess.googleapis.com",
     "workflows.googleapis.com",
     "cloudtasks.googleapis.com",
+    "cloudscheduler.googleapis.com",
+    "cloudfunctions.googleapis.com",
+    "storage.googleapis.com",
+    "networkmanagement.googleapis.com",
   ]
 }
 
@@ -110,17 +114,17 @@ module "feed-api" {
 
 
 module "functions-python" {
-  source = "./functions-python"
+  source      = "./functions-python"
   project_id  = var.project_id
   gcp_region  = var.gcp_region
   environment = var.environment
-  
-  transitland_api_key = var.transitland_api_key
-  operations_oauth2_client_id = var.operations_oauth2_client_id
-  validator_endpoint = var.validator_endpoint
-  tdg_api_token = var.tdg_api_token
-  web_app_revalidate_url = var.web_app_revalidate_url
-  web_app_revalidate_secret = var.web_app_revalidate_secret
+
+  transitland_api_key             = var.transitland_api_key
+  operations_oauth2_client_id     = var.operations_oauth2_client_id
+  validator_endpoint              = var.validator_endpoint
+  tdg_api_token                   = var.tdg_api_token
+  web_app_revalidate_url          = var.web_app_revalidate_url
+  web_app_revalidate_secret       = var.web_app_revalidate_secret
   brevo_api_announcements_list_id = var.brevo_api_announcements_list_id
 
   user_datasets_bucket_name       = module.feed-api.user_datasets_bucket_name
@@ -131,16 +135,37 @@ module "functions-python" {
   parquet_build_requests_topic_id = module.feed-api.parquet_build_requests_topic_id
 
   docker_repository_name = "${var.artifact_repo_name}-${var.environment}"
-  image_version = var.feed_api_image_version
+  image_version          = var.feed_api_image_version
+
+  batch_functions_service_account_email = module.batch.functions_service_account_email
+  datasets_batch_topic_name             = module.batch.pubsub_topic_name
+  datasets_bucket_name                  = module.batch.datasets_bucket_name
+}
+
+module "batch" {
+  source                   = "./batch"
+  project_id               = var.project_id
+  gcp_region               = var.gcp_region
+  environment              = var.environment
+  deployer_service_account = var.deployer_service_account
+  datasets_bucket_name     = "mobilitydata-datasets-${var.environment}"
+
+  pmtiles_builder_queue_name           = module.functions-python.pmtiles_builder_queue_name
+  gtfs_datasets_comparer_queue_name    = module.functions-python.gtfs_datasets_comparer_queue_name
+  gtfs_file_data_extractor_queue_name  = module.functions-python.gtfs_file_data_extractor_queue_name
+  reverse_geolocation_queue_name       = module.functions-python.reverse_geolocation_queue_name
+  refresh_materialized_view_queue_name = module.functions-python.refresh_materialized_view_queue_name
+  web_revalidation_queue_name          = module.functions-python.web_revalidation_queue_name
 }
 
 module "workflows" {
-  source = "./workflows"
-  project_id         = var.project_id
-  gcp_region         = var.gcp_region
-  environment        = var.environment
-  validator_endpoint = var.validator_endpoint
+  source                            = "./workflows"
+  project_id                        = var.project_id
+  gcp_region                        = var.gcp_region
+  environment                       = var.environment
+  validator_endpoint                = var.validator_endpoint
   processing_report_cloud_task_name = module.functions-python.processing_report_cloud_task_name
+  datasets_bucket_name              = module.batch.datasets_bucket_name
 }
 
 module "feed-api-load-balancer" {
@@ -160,9 +185,11 @@ module "feed-api-load-balancer" {
 }
 
 module "metrics" {
-  source = "./metrics"
-  depends_on = [module.functions-python]
+  source      = "./metrics"
+  depends_on  = [module.functions-python]
   project_id  = var.project_id
   gcp_region  = var.gcp_region
   environment = var.environment
+
+  gtfs_datasets_storage_bucket = module.batch.datasets_bucket_name
 }

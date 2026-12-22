@@ -37,8 +37,7 @@ variable "python_runtime" {
 
 variable "datasets_bucket_name" {
   type        = string
-  description = "Name of the bucket where the datasets are stored"
-  default     = "mobilitydata-datasets"
+  description = "Name of the bucket where the datasets are stored (batch module)"
 }
 
 variable "public_hosted_datasets_dns" {
@@ -224,4 +223,14 @@ variable "docker_repository_name" {
 variable "image_version" {
   type        = string
   description = "Version the deploy tagged its images with, used as the worker image tag"
+}
+
+variable "batch_functions_service_account_email" {
+  type        = string
+  description = "Service account of the batch functions (batch module)"
+}
+
+variable "datasets_batch_topic_name" {
+  type        = string
+  description = "Pub/Sub topic that triggers batch_process_dataset (batch module)"
 }

@@ -31,8 +31,7 @@ variable "environment" {
 
 variable "datasets_bucket_name" {
   type        = string
-  description = "Name of the bucket where the datasets are stored"
-  default     = "mobilitydata-datasets"
+  description = "Name of the bucket where the datasets are stored (batch module)"
 }
 
 variable "reports_bucket_name" {
@@ -48,11 +47,11 @@ variable "reports_project_id" {
 }
 
 variable "validator_endpoint" {
-  type = string
+  type        = string
   description = "URL of the validator endpoint"
 }
 
 variable "processing_report_cloud_task_name" {
-  type = string
+  type        = string
   description = "The cloud task name to call the process report task"
 }

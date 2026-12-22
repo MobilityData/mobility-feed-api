@@ -53,6 +53,7 @@ docs/schemaspy-dev
 backend.conf
 backend-*.conf
 *.tfvars
+infra/batch-imports.tf
 .terraform
 terraform.tfstate
 terraform.tfstate.backup

@@ -16,14 +16,9 @@ jobs:
     needs: bd-deployment
     uses: ./.github/workflows/db-update-qa.yml
     secrets: inherit
-  batch-deployment:
-    name: Batch Processes Deployment
-    needs: bd-update
-    uses: ./.github/workflows/datasets-batch-deployer-qa.yml
-    secrets: inherit
   api-deployment:
     name: API Deployment
-    needs: batch-deployment
+    needs: bd-update
     uses: ./.github/workflows/api-qa.yml
     secrets: inherit
   integration-tests:
