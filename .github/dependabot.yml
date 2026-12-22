@@ -26,6 +26,11 @@ updates:
         update-types:
           - "major"
         group-by: dependency-name
+      # Security updates ignore the groups above and open-pull-requests-limit.
+      pip-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
 
   - package-ecosystem: "npm"
     directory: "/functions"
@@ -40,6 +45,10 @@ updates:
         update-types:
           - "minor"
           - "patch"
+      npm-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
 
   - package-ecosystem: "docker"
     directories:
