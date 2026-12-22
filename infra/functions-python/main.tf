@@ -27,7 +27,9 @@ terraform {
 #
 
 locals {
-  deployment_timestamp   = formatdate("YYYYMMDDhhmmss", timestamp())
+  # plantimestamp() keeps queue names known at plan time; with timestamp() the google provider drops
+  # every key of an environment_variables map that references them and the apply fails.
+  deployment_timestamp   = formatdate("YYYYMMDDhhmmss", plantimestamp())
   function_tokens_config = jsondecode(file("${path.module}../../../functions-python/tokens/function_config.json"))
   function_tokens_zip    = "${path.module}/../../functions-python/tokens/.dist/tokens.zip"
 
