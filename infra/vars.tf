@@ -97,6 +97,18 @@ variable "brevo_api_announcements_list_id" {
     default     = ""
 }
 
+variable "feed_request_notifications_enabled" {
+    type        = bool
+    description = "Whether feed requests open a GitHub issue and post a Slack message. true only in prod."
+    default     = false
+}
+
+variable "feed_request_issue_title_prefix" {
+    type        = string
+    description = "Text put before the title of feed request GitHub issues and Slack messages, e.g. [TEST-IGNORE]. Empty in prod."
+    default     = ""
+}
+
 variable "user_data_retention_days" {
     type        = number
     description = "Days a user's datasets, tasks and their files are kept after they are created"

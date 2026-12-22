@@ -1,4 +1,4 @@
-"""Tests for the shared GitHub, Slack and continent helpers."""
+"""Tests for the shared GitHub and Slack helpers."""
 
 import logging
 from unittest.mock import MagicMock, patch
@@ -6,7 +6,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 
-from shared.common.continents import get_continent_name
 from shared.common.github_issues import GithubIssueError, create_github_issue
 from shared.common.slack import post_slack_webhook
 
@@ -19,26 +18,6 @@ def _response(status_code: int, json_body=None, text: str = "") -> MagicMock:
     response.text = text
     response.json.return_value = json_body
     return response
-
-
-@pytest.mark.parametrize(
-    "country_code, expected",
-    [
-        ("CA", "North America"),
-        ("ca", "North America"),
-        (" fr ", "Europe"),
-        ("BR", "South America"),
-        ("NA", "Africa"),  # Namibia, not the North America continent code
-        ("JP", "Asia"),
-        ("AU", "Oceania"),
-        ("AQ", "Antarctica"),
-        ("ZZ", None),
-        ("", None),
-        (None, None),
-    ],
-)
-def test_get_continent_name(country_code, expected):
-    assert get_continent_name(country_code) == expected
 
 
 @patch("shared.common.github_issues.requests.post")

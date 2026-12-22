@@ -105,6 +105,9 @@ module "feed-api" {
   brevo_api_announcements_list_id = var.brevo_api_announcements_list_id
   user_data_retention_days        = var.user_data_retention_days
 
+  feed_request_notifications_enabled = var.feed_request_notifications_enabled
+  feed_request_issue_title_prefix    = var.feed_request_issue_title_prefix
+
   source = "./feed-api"
 }
 

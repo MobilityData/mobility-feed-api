@@ -1,21 +1,32 @@
-"""Create GitHub issue and send Slack message for feed requests."""
+"""Create GitHub issue and send Slack message for feed requests.
+
+Both are opt-in: they run only when ``FEED_REQUEST_NOTIFICATIONS_ENABLED`` is ``true`` (prod), so other
+environments cannot open issues or post messages by mistake. ``FEED_REQUEST_ISSUE_TITLE_PREFIX`` marks the
+issues and messages of non-prod environments (e.g. ``[TEST-IGNORE]``) when they are enabled for a test.
+"""
 
 import logging
 import os
 from typing import Final, Optional
 
+from jinja2 import Environment, FileSystemLoader, StrictUndefined
+
+import shared.notifications as notifications_package
 from feeds_gen.models.create_feed_request import CreateFeedRequest
-from shared.common.continents import get_continent_name
 from shared.common.github_issues import create_github_issue
 from shared.common.slack import post_slack_webhook
 
+NOTIFICATIONS_ENABLED_ENV: Final[str] = "FEED_REQUEST_NOTIFICATIONS_ENABLED"
+ISSUE_TITLE_PREFIX_ENV: Final[str] = "FEED_REQUEST_ISSUE_TITLE_PREFIX"
 GITHUB_TOKEN_ENV: Final[str] = "FEED_REQUEST_GITHUB_TOKEN"
+# Not set by the deployment; lets a local run target a sandbox repository.
 GITHUB_REPO_ENV: Final[str] = "FEED_REQUEST_GITHUB_REPO"
 SLACK_WEBHOOK_URL_ENV: Final[str] = "FEED_REQUEST_SLACK_WEBHOOK_URL"
 DEFAULT_GITHUB_REPO: Final[str] = "MobilityData/mobility-database-catalogs"
 
 FEED_SUBMISSION_LABEL: Final[str] = "feed submission"
 ISSUE_TITLE: Final[str] = "New Feed Added"
+ISSUE_TEMPLATE: Final[str] = "feed_request_issue.md.j2"
 SLACK_HEADER: Final[str] = "New Feed Added"
 SLACK_OFFICIAL_SUFFIX: Final[str] = " \N{SMALL BLUE DIAMOND} Official Source"
 
@@ -38,14 +49,41 @@ def _text(value: Optional[str]) -> str:
     """
     if value is None:
         return ""
-    return " ".join(value.split()).replace("@", "@​")
+    return " ".join(value.split()).replace("@", "@\u200b")
 
 
 def _cell(value: Optional[str]) -> str:
     """Make a URL safe to put in a markdown table cell."""
     if not value:
-        return "—"
+        return "\u2014"
     return " ".join(value.split()).replace("|", "\\|")
+
+
+# The issue body is markdown, not HTML: no autoescape. User text is escaped by the `text` and `cell` filters.
+_issue_env = Environment(
+    loader=FileSystemLoader(os.path.join(os.path.dirname(notifications_package.__file__), "templates")),
+    autoescape=False,
+    trim_blocks=True,
+    lstrip_blocks=True,
+    keep_trailing_newline=True,
+    undefined=StrictUndefined,
+)
+_issue_env.filters["text"] = _text
+_issue_env.filters["cell"] = _cell
+
+
+def notifications_enabled() -> bool:
+    """Whether feed requests open GitHub issues and post Slack messages in this environment."""
+    return os.getenv(NOTIFICATIONS_ENABLED_ENV, "").strip().lower() == "true"
+
+
+def title_prefix() -> str:
+    """The marker put before issue titles and Slack headers, e.g. ``[TEST-IGNORE]``; empty in prod."""
+    return os.getenv(ISSUE_TITLE_PREFIX_ENV, "").strip()
+
+
+def _with_prefix(text: str, prefix: str) -> str:
+    return f"{prefix} {text}" if prefix else text
 
 
 def _yes_no(value: Optional[bool]) -> str:
@@ -54,18 +92,18 @@ def _yes_no(value: Optional[bool]) -> str:
     return "Yes" if value else "No"
 
 
-def build_issue_title(request: CreateFeedRequest) -> str:
+def build_issue_title(request: CreateFeedRequest, prefix: str = "") -> str:
     title = f"{ISSUE_TITLE}: {_text(request.provider)}"
     if request.official_feed == "yes":
         title += " - Official Feed"
-    return title
+    return _with_prefix(title, prefix)
 
 
-def build_issue_labels(request: CreateFeedRequest) -> list[str]:
+def build_issue_labels(continent_name: Optional[str]) -> list[str]:
+    """The issue labels: the submission label, plus the continent of the feed's country when it is known."""
     labels = [FEED_SUBMISSION_LABEL]
-    continent = get_continent_name(request.location.country_code)
-    if continent:
-        labels.append(continent.lower())
+    if continent_name:
+        labels.append(continent_name.lower())
     return labels
 
 
@@ -87,63 +125,35 @@ def _url_rows(request: CreateFeedRequest) -> list[tuple[str, Optional[str]]]:
 def build_issue_body(request_id: str, request: CreateFeedRequest) -> str:
     """Return the markdown body of the GitHub issue for an add feed request.
 
-    Contact emails are left out on purpose: the issue is public.
+    The layout is in ``shared/notifications/templates/feed_request_issue.md.j2``.
     """
-    lines = [
-        f"# Agency name/Transit Provider: {_text(request.provider)}",
-        "",
-        "### Location",
-        _location_name(request),
-        "",
-        "## Details",
-        "",
-        "#### Data type",
-        request.data_type,
-        "",
-        "#### Issue type",
-        "New feed",
-    ]
-    if request.name:
-        lines += ["", "#### Name", _text(request.name)]
-
-    lines += ["", "## URLs", "| Feed | URL |", "|---|---|"]
-    lines += [f"| {label} | {_cell(url)} |" for label, url in _url_rows(request)]
-
-    authentication_type = request.authentication_type or 0
-    lines += ["", "## Authentication", "#### Authentication type", AUTHENTICATION_TYPE_LABELS[authentication_type]]
-    if request.authentication_info_url:
-        lines += [
-            "",
-            "#### Link to how to sign up for authentication credentials (API KEY)",
-            _text(request.authentication_info_url),
-        ]
-    if request.api_key_parameter_name:
-        lines += ["", "#### HTTP header or API key parameter name", _text(request.api_key_parameter_name)]
-
-    lines += [
-        "",
-        "## Additional details",
-        f"- Official producer: {_yes_no(request.official_producer)}",
-        f"- Official feed: {OFFICIAL_FEED_LABELS.get(request.official_feed or '', 'Not specified')}",
-        f"- License: {_text(request.license_url) or 'Not specified'}",
-    ]
-    if request.empty_license_usage:
-        lines.append(f"- Usage without a license: {_text(request.empty_license_usage)}")
-    if request.update_frequency:
-        lines.append(f"- Update frequency: {_text(request.update_frequency)}")
-    if request.unofficial_description:
-        lines.append(f"- Unofficial feed description: {_text(request.unofficial_description)}")
-
-    lines += ["", "## View more details", f"Feed request ID: `{request_id}`", ""]
-    return "\n".join(lines)
+    return _issue_env.get_template(ISSUE_TEMPLATE).render(
+        request_id=request_id,
+        provider=request.provider,
+        location=_location_name(request),
+        data_type=request.data_type,
+        name=request.name,
+        url_rows=_url_rows(request),
+        authentication_type=AUTHENTICATION_TYPE_LABELS[request.authentication_type or 0],
+        authentication_info_url=request.authentication_info_url,
+        api_key_parameter_name=request.api_key_parameter_name,
+        official_producer=_yes_no(request.official_producer),
+        official_feed=OFFICIAL_FEED_LABELS.get(request.official_feed or "", "Not specified"),
+        license_url=request.license_url,
+        empty_license_usage=request.empty_license_usage,
+        update_frequency=request.update_frequency,
+        unofficial_description=request.unofficial_description,
+    )
 
 
-def build_slack_blocks(request_id: str, request: CreateFeedRequest, github_issue_url: Optional[str]) -> list[dict]:
+def build_slack_blocks(
+    request_id: str, request: CreateFeedRequest, github_issue_url: Optional[str], prefix: str = ""
+) -> list[dict]:
     """Return the Slack Block Kit blocks announcing a new feed request.
 
     Rich text elements are shown literally by Slack, so user text needs no escaping.
     """
-    header = SLACK_HEADER + (SLACK_OFFICIAL_SUFFIX if request.official_feed == "yes" else "")
+    header = _with_prefix(SLACK_HEADER, prefix) + (SLACK_OFFICIAL_SUFFIX if request.official_feed == "yes" else "")
     summary = (
         f"  A new feed request was submitted: {request.provider.strip()} "
         f"({DATA_TYPE_LABELS[request.data_type]}, {request.location.country_code.strip().upper()})"
@@ -170,13 +180,18 @@ def build_slack_blocks(request_id: str, request: CreateFeedRequest, github_issue
     ]
 
 
-def create_feed_request_issue(request_id: str, request: CreateFeedRequest) -> Optional[str]:
+def create_feed_request_issue(
+    request_id: str, request: CreateFeedRequest, continent_name: Optional[str] = None
+) -> Optional[str]:
     """Open the GitHub issue for a feed request and return its URL.
 
-    Returns None without calling GitHub when no token is configured.
+    Returns None without calling GitHub when notifications are disabled or no token is configured.
 
-    :raises GithubIssueError: if a token is configured and GitHub does not create the issue.
+    :raises GithubIssueError: if GitHub is called and does not create the issue.
     """
+    if not notifications_enabled():
+        logging.info("Feed request notifications are disabled; no GitHub issue for feed request %s.", request_id)
+        return None
     token = os.getenv(GITHUB_TOKEN_ENV)
     if not token:
         logging.warning("%s is not set; skipping the GitHub issue for feed request %s.", GITHUB_TOKEN_ENV, request_id)
@@ -185,21 +200,24 @@ def create_feed_request_issue(request_id: str, request: CreateFeedRequest) -> Op
     return create_github_issue(
         repo=repo,
         token=token,
-        title=build_issue_title(request),
+        title=build_issue_title(request, title_prefix()),
         body=build_issue_body(request_id, request),
-        labels=build_issue_labels(request),
+        labels=build_issue_labels(continent_name),
     )
 
 
 def notify_feed_request_slack(request_id: str, request: CreateFeedRequest, github_issue_url: Optional[str]) -> bool:
     """Post the Slack message for a stored feed request. Never raises."""
+    if not notifications_enabled():
+        return False
+    prefix = title_prefix()
     try:
-        blocks = build_slack_blocks(request_id, request, github_issue_url)
+        blocks = build_slack_blocks(request_id, request, github_issue_url, prefix)
     except Exception as error:  # A notification must never fail a stored request.
         logging.error("Could not build the Slack message for feed request %s: %s", request_id, error)
         return False
     return post_slack_webhook(
         os.getenv(SLACK_WEBHOOK_URL_ENV),
         blocks,
-        text=f"{SLACK_HEADER}: {request.provider.strip()}",
+        text=_with_prefix(f"{SLACK_HEADER}: {request.provider.strip()}", prefix),
     )

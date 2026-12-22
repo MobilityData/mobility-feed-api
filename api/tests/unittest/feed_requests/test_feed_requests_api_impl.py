@@ -10,7 +10,7 @@ from middleware.request_context import _request_context
 from shared.common.github_issues import GithubIssueError
 from shared.database.database import Database
 from shared.database_gen.sqlacodegen_models import FeedRequest
-from tests.unittest.feed_requests.helpers import make_gtfs_request, make_gtfs_rt_request
+from tests.unittest.feed_requests.helpers import make_gtfs_request, make_gtfs_rt_request, seed_continents
 
 IMPL = "feeds.impl.feed_requests_api_impl"
 ISSUE_URL = "https://github.com/MobilityData/mobility-database-catalogs/issues/1"
@@ -170,6 +170,7 @@ def _delete_requests(user_id: str) -> None:
 @pytest.fixture
 def db_user_context(test_database):
     user_id = f"{USER_ID}-db"
+    seed_continents()
     _request_context.set({"user_id": user_id, "user_email": None, "is_guest": False})
     _delete_requests(user_id)
     yield user_id
@@ -179,8 +180,11 @@ def db_user_context(test_database):
 
 @patch(f"{IMPL}.notify_feed_request_slack")
 @patch(f"{IMPL}.create_feed_request_issue", return_value=ISSUE_URL)
-def test_db_request_is_persisted(_mock_issue, mock_slack, db_user_context):
+def test_db_request_is_persisted(mock_issue, mock_slack, db_user_context):
     result = FeedRequestsApiImpl().create_feed_request(make_gtfs_rt_request())
+
+    # The continent label comes from the continent tables: US is in North America.
+    assert mock_issue.call_args.args[2] == "North America"
 
     with Database().start_db_session() as session:
         stored = session.query(FeedRequest).filter(FeedRequest.user_id == db_user_context).one()

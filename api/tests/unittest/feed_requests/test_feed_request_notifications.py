@@ -19,9 +19,31 @@ ISSUE_URL = "https://github.com/MobilityData/mobility-database-catalogs/issues/1
 
 @pytest.fixture
 def clean_env(monkeypatch):
-    for name in (notifications.GITHUB_TOKEN_ENV, notifications.GITHUB_REPO_ENV, notifications.SLACK_WEBHOOK_URL_ENV):
+    for name in (
+        notifications.NOTIFICATIONS_ENABLED_ENV,
+        notifications.ISSUE_TITLE_PREFIX_ENV,
+        notifications.GITHUB_TOKEN_ENV,
+        notifications.GITHUB_REPO_ENV,
+        notifications.SLACK_WEBHOOK_URL_ENV,
+    ):
         monkeypatch.delenv(name, raising=False)
     return monkeypatch
+
+
+@pytest.fixture
+def enabled_env(clean_env):
+    clean_env.setenv(notifications.NOTIFICATIONS_ENABLED_ENV, "true")
+    return clean_env
+
+
+@pytest.mark.parametrize("value, expected", [("true", True), (" TRUE ", True), ("false", False), ("", False)])
+def test_notifications_enabled(clean_env, value, expected):
+    clean_env.setenv(notifications.NOTIFICATIONS_ENABLED_ENV, value)
+    assert notifications.notifications_enabled() is expected
+
+
+def test_notifications_disabled_when_unset(clean_env):
+    assert notifications.notifications_enabled() is False
 
 
 def test_issue_title():
@@ -30,9 +52,14 @@ def test_issue_title():
     assert build_issue_title(make_gtfs_request(official_feed="unsure")) == "New Feed Added: Test Transit"
 
 
+def test_issue_title_with_prefix():
+    assert build_issue_title(make_gtfs_request(), "[TEST-IGNORE]") == "[TEST-IGNORE] New Feed Added: Test Transit"
+
+
 def test_issue_labels_include_continent():
-    assert build_issue_labels(make_gtfs_request()) == ["feed submission", "north america"]
-    assert build_issue_labels(make_gtfs_request(location={"country_code": "fr"})) == ["feed submission", "europe"]
+    assert build_issue_labels("North America") == ["feed submission", "north america"]
+    assert build_issue_labels("Europe") == ["feed submission", "europe"]
+    assert build_issue_labels(None) == ["feed submission"]
 
 
 def test_gtfs_issue_body():
@@ -156,17 +183,29 @@ def test_slack_blocks_unofficial_without_issue():
     assert blocks[2]["elements"][0]["elements"] == [{"type": "text", "text": f"  Request ID: {REQUEST_ID}"}]
 
 
+def test_slack_blocks_with_prefix():
+    blocks = build_slack_blocks(REQUEST_ID, make_gtfs_request(official_feed="yes"), None, "[TEST-IGNORE]")
+    assert blocks[0]["text"]["text"] == "[TEST-IGNORE] New Feed Added \N{SMALL BLUE DIAMOND} Official Source"
+
+
 @patch("feeds.impl.feed_request_notifications.create_github_issue")
-def test_create_feed_request_issue_skips_without_token(mock_create, clean_env):
-    assert create_feed_request_issue(REQUEST_ID, make_gtfs_request()) is None
+def test_create_feed_request_issue_skips_when_disabled(mock_create, clean_env):
+    clean_env.setenv(notifications.GITHUB_TOKEN_ENV, "tok")
+    assert create_feed_request_issue(REQUEST_ID, make_gtfs_request(), "North America") is None
+    mock_create.assert_not_called()
+
+
+@patch("feeds.impl.feed_request_notifications.create_github_issue")
+def test_create_feed_request_issue_skips_without_token(mock_create, enabled_env):
+    assert create_feed_request_issue(REQUEST_ID, make_gtfs_request(), "North America") is None
     mock_create.assert_not_called()
 
 
 @patch("feeds.impl.feed_request_notifications.create_github_issue", return_value=ISSUE_URL)
-def test_create_feed_request_issue_uses_default_repo(mock_create, clean_env):
-    clean_env.setenv(notifications.GITHUB_TOKEN_ENV, "tok")
+def test_create_feed_request_issue_uses_default_repo(mock_create, enabled_env):
+    enabled_env.setenv(notifications.GITHUB_TOKEN_ENV, "tok")
 
-    assert create_feed_request_issue(REQUEST_ID, make_gtfs_request()) == ISSUE_URL
+    assert create_feed_request_issue(REQUEST_ID, make_gtfs_request(), "North America") == ISSUE_URL
 
     kwargs = mock_create.call_args.kwargs
     assert kwargs["repo"] == "MobilityData/mobility-database-catalogs"
@@ -177,27 +216,54 @@ def test_create_feed_request_issue_uses_default_repo(mock_create, clean_env):
 
 
 @patch("feeds.impl.feed_request_notifications.create_github_issue", return_value=ISSUE_URL)
-def test_create_feed_request_issue_uses_configured_repo(mock_create, clean_env):
-    clean_env.setenv(notifications.GITHUB_TOKEN_ENV, "tok")
-    clean_env.setenv(notifications.GITHUB_REPO_ENV, "MobilityData/sandbox")
-    create_feed_request_issue(REQUEST_ID, make_gtfs_request())
+def test_create_feed_request_issue_prefixes_title(mock_create, enabled_env):
+    enabled_env.setenv(notifications.GITHUB_TOKEN_ENV, "tok")
+    enabled_env.setenv(notifications.ISSUE_TITLE_PREFIX_ENV, " [TEST-IGNORE] ")
+    create_feed_request_issue(REQUEST_ID, make_gtfs_request(), None)
+    kwargs = mock_create.call_args.kwargs
+    assert kwargs["title"] == "[TEST-IGNORE] New Feed Added: Test Transit"
+    assert kwargs["labels"] == ["feed submission"]
+
+
+@patch("feeds.impl.feed_request_notifications.create_github_issue", return_value=ISSUE_URL)
+def test_create_feed_request_issue_uses_configured_repo(mock_create, enabled_env):
+    enabled_env.setenv(notifications.GITHUB_TOKEN_ENV, "tok")
+    enabled_env.setenv(notifications.GITHUB_REPO_ENV, "MobilityData/sandbox")
+    create_feed_request_issue(REQUEST_ID, make_gtfs_request(), "North America")
     assert mock_create.call_args.kwargs["repo"] == "MobilityData/sandbox"
 
 
 @patch("feeds.impl.feed_request_notifications.post_slack_webhook", return_value=True)
-def test_notify_feed_request_slack_posts_to_configured_webhook(mock_post, clean_env):
-    clean_env.setenv(notifications.SLACK_WEBHOOK_URL_ENV, "https://hooks.slack.example/x")
+def test_notify_feed_request_slack_posts_to_configured_webhook(mock_post, enabled_env):
+    enabled_env.setenv(notifications.SLACK_WEBHOOK_URL_ENV, "https://hooks.slack.example/x")
 
     assert notify_feed_request_slack(REQUEST_ID, make_gtfs_request(), ISSUE_URL) is True
 
     args, kwargs = mock_post.call_args
     assert args[0] == "https://hooks.slack.example/x"
     assert args[1][0]["type"] == "header"
+    assert args[1][0]["text"]["text"] == "New Feed Added"
     assert kwargs["text"] == "New Feed Added: Test Transit"
+
+
+@patch("feeds.impl.feed_request_notifications.post_slack_webhook", return_value=True)
+def test_notify_feed_request_slack_prefixes_header(mock_post, enabled_env):
+    enabled_env.setenv(notifications.ISSUE_TITLE_PREFIX_ENV, "[TEST-IGNORE]")
+    notify_feed_request_slack(REQUEST_ID, make_gtfs_request(), ISSUE_URL)
+    args, kwargs = mock_post.call_args
+    assert args[1][0]["text"]["text"] == "[TEST-IGNORE] New Feed Added"
+    assert kwargs["text"] == "[TEST-IGNORE] New Feed Added: Test Transit"
+
+
+@patch("feeds.impl.feed_request_notifications.post_slack_webhook")
+def test_notify_feed_request_slack_skips_when_disabled(mock_post, clean_env):
+    clean_env.setenv(notifications.SLACK_WEBHOOK_URL_ENV, "https://hooks.slack.example/x")
+    assert notify_feed_request_slack(REQUEST_ID, make_gtfs_request(), ISSUE_URL) is False
+    mock_post.assert_not_called()
 
 
 @patch("feeds.impl.feed_request_notifications.post_slack_webhook")
 @patch("feeds.impl.feed_request_notifications.build_slack_blocks", side_effect=KeyError("boom"))
-def test_notify_feed_request_slack_never_raises(_mock_build, mock_post, clean_env):
+def test_notify_feed_request_slack_never_raises(_mock_build, mock_post, enabled_env):
     assert notify_feed_request_slack(REQUEST_ID, make_gtfs_request(), ISSUE_URL) is False
     mock_post.assert_not_called()

@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from feeds.impl.error_handling import raise_http_error, raise_http_validation_error
 from feeds.impl.feed_request_notifications import create_feed_request_issue, notify_feed_request_slack
 from feeds.impl.feed_request_validation import validate_feed_request
+from feeds.impl.location_feeds import get_continent_name
 from feeds_gen.apis.feed_requests_api_base import BaseFeedRequestsApi
 from feeds_gen.models.create_feed_request import CreateFeedRequest
 from feeds_gen.models.feed_request_created import FeedRequestCreated
@@ -88,7 +89,8 @@ class FeedRequestsApiImpl(BaseFeedRequestsApi):
             raise_http_error(500, feed_request_store_failed)
 
         try:
-            github_issue_url = create_feed_request_issue(str(request_id), request)
+            continent_name = get_continent_name(db_session, request.location.country_code)
+            github_issue_url = create_feed_request_issue(str(request_id), request, continent_name)
         except GithubIssueError as error:
             self.logger.error("Could not create the GitHub issue for feed request %s: %s", request_id, error)
             raise_http_error(502, feed_request_github_issue_failed)

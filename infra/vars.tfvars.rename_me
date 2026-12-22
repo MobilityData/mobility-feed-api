@@ -27,3 +27,6 @@ web_app_revalidate_url = {{WEB_APP_REVALIDATE_URL}}
 web_app_revalidate_secret = {{WEB_APP_REVALIDATE_SECRET}}
 
 brevo_api_announcements_list_id = {{BREVO_API_ANNOUNCEMENTS_LIST_ID}}
+
+feed_request_notifications_enabled = {{FEED_REQUEST_NOTIFICATIONS_ENABLED}}
+feed_request_issue_title_prefix = {{FEED_REQUEST_ISSUE_TITLE_PREFIX}}

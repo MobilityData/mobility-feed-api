@@ -66,7 +66,7 @@ app.include_router(MetadataApiRouter)
 app.include_router(SearchApiRouter)
 app.include_router(LicensesApiRouter)
 app.include_router(LocationsApiRouter)
-app.include_router(offload_blocking_routes(FeedRequestsApiRouter))
+app.include_router(use_documented_success_status(offload_blocking_routes(FeedRequestsApiRouter)))
 # The user-service routes are generated as ``async def`` but call blocking
 # synchronous impls (database + Brevo HTTP). Offload them to the threadpool so a
 # slow Brevo call cannot freeze the event loop for every other request.

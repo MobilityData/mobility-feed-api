@@ -25,7 +25,11 @@ def _delete_requests() -> None:
 @pytest.fixture
 def user_headers(client, monkeypatch):
     # No GitHub token or Slack webhook: the endpoint stores the request and skips both.
-    for name in (notifications.GITHUB_TOKEN_ENV, notifications.SLACK_WEBHOOK_URL_ENV):
+    for name in (
+        notifications.NOTIFICATIONS_ENABLED_ENV,
+        notifications.GITHUB_TOKEN_ENV,
+        notifications.SLACK_WEBHOOK_URL_ENV,
+    ):
         monkeypatch.delenv(name, raising=False)
     _delete_requests()
     # The user id header is how a local or IAP-fronted request carries the user. An Authorization JWT
@@ -37,7 +41,7 @@ def user_headers(client, monkeypatch):
 def test_create_feed_request(client: TestClient, user_headers):
     response = client.request("POST", "/v1/feeds/requests", headers=user_headers, json=VALID_BODY)
 
-    assert response.status_code == 200, response.text
+    assert response.status_code == 201, response.text
     body = response.json()
     assert body["request_type"] == "add"
     assert body["status"] == "pending"

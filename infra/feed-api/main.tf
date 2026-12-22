@@ -34,16 +34,17 @@ locals {
     "BREVO_API_KEY" = {
       secret_id = "${var.environment}_BREVO_API_KEY"
     }
+  }
+  # Secrets used to open a GitHub issue and post a Slack message for each feed request. They are only
+  # referenced, and only need to exist, when the environment enables feed request notifications.
+  feed_request_secrets = var.feed_request_notifications_enabled ? {
     "FEED_REQUEST_GITHUB_TOKEN" = {
       secret_id = "${var.environment}_FEED_REQUEST_GITHUB_TOKEN"
     }
     "FEED_REQUEST_SLACK_WEBHOOK_URL" = {
       secret_id = "${var.environment}_FEED_REQUEST_SLACK_WEBHOOK_URL"
     }
-  }
-  # GitHub repository where feed requests open issues. prod points to catalogs
-  # repository; other environments use a sandbox
-  feed_request_github_repo = lower(var.environment) == "prod" ? "MobilityData/mobility-database-catalogs" : "ianktc/sandbox"
+  } : {}
   #  DEV and QA use the vpc connector
   vpc_connector_name = lower(var.environment) == "dev" ? "vpc-connector-qa" : "vpc-connector-${lower(var.environment)}"
   vpc_connector_project = lower(var.environment) == "dev" ? "mobility-feeds-qa" : var.project_id
@@ -165,26 +166,24 @@ resource "google_cloud_run_v2_service" "mobility-feed-api" {
         value = google_pubsub_topic.parquet_build_requests.id
       }
       env {
-        name = "FEED_REQUEST_GITHUB_TOKEN"
-        value_source {
-          secret_key_ref {
-            secret = "${upper(var.environment)}_FEED_REQUEST_GITHUB_TOKEN"
-            version = "latest"
-          }
-        }
+        name  = "FEED_REQUEST_NOTIFICATIONS_ENABLED"
+        value = tostring(var.feed_request_notifications_enabled)
       }
       env {
-        name = "FEED_REQUEST_SLACK_WEBHOOK_URL"
-        value_source {
-          secret_key_ref {
-            secret = "${upper(var.environment)}_FEED_REQUEST_SLACK_WEBHOOK_URL"
-            version = "latest"
+        name  = "FEED_REQUEST_ISSUE_TITLE_PREFIX"
+        value = var.feed_request_issue_title_prefix
+      }
+      dynamic "env" {
+        for_each = local.feed_request_secrets
+        content {
+          name = env.key
+          value_source {
+            secret_key_ref {
+              secret  = "${upper(var.environment)}_${env.key}"
+              version = "latest"
+            }
           }
         }
-      }
-      env {
-        name = "FEED_REQUEST_GITHUB_REPO"
-        value = local.feed_request_github_repo
       }
       resources {
         limits = {
@@ -213,7 +212,7 @@ resource "google_cloud_run_service_iam_policy" "noauth" {
 }
 
 resource "google_secret_manager_secret_iam_member" "policy" {
-  for_each = local.env
+  for_each = merge(local.env, local.feed_request_secrets)
 
   project = var.project_id
   secret_id = "${upper(var.environment)}_${each.key}"

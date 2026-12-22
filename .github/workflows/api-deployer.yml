@@ -69,6 +69,16 @@ on:
         required: false
         type: string
         default: ""
+      FEED_REQUEST_NOTIFICATIONS_ENABLED:
+        description: true to open a GitHub issue and post a Slack message for each feed request (prod only)
+        required: false
+        type: string
+        default: "false"
+      FEED_REQUEST_ISSUE_TITLE_PREFIX:
+        description: Text put before feed request issue titles and Slack messages, e.g. [TEST-IGNORE]; empty in prod
+        required: false
+        type: string
+        default: ""
       WEB_APP_REVALIDATE_SECRET_1PASSWORD:
         description: 1Password reference for the website revalidation secret token
         required: false
@@ -333,6 +343,8 @@ jobs:
           echo "VALIDATOR_ENDPOINT=${{ inputs.VALIDATOR_ENDPOINT }}" >> $GITHUB_ENV
           echo "WEB_APP_REVALIDATE_URL=${{ inputs.WEB_APP_REVALIDATE_URL }}" >> $GITHUB_ENV
           echo "BREVO_API_ANNOUNCEMENTS_LIST_ID=${{ inputs.BREVO_API_ANNOUNCEMENTS_LIST_ID }}" >> $GITHUB_ENV
+          echo "FEED_REQUEST_NOTIFICATIONS_ENABLED=${{ inputs.FEED_REQUEST_NOTIFICATIONS_ENABLED }}" >> $GITHUB_ENV
+          echo "FEED_REQUEST_ISSUE_TITLE_PREFIX=${{ inputs.FEED_REQUEST_ISSUE_TITLE_PREFIX }}" >> $GITHUB_ENV
 
       - name: Load secret from 1Password
         uses: 1password/load-secrets-action@v4
@@ -356,7 +368,7 @@ jobs:
       - name: Populate Variables
         run: |
           scripts/replace-variables.sh -in_file infra/backend.conf.rename_me -out_file infra/backend.conf -variables BUCKET_NAME,OBJECT_PREFIX
-          scripts/replace-variables.sh -in_file infra/vars.tfvars.rename_me -out_file infra/vars.tfvars -variables PROJECT_ID,REGION,ENVIRONMENT,DEPLOYER_SERVICE_ACCOUNT,FEED_API_IMAGE_VERSION,OAUTH2_CLIENT_ID,OAUTH2_CLIENT_SECRET,GLOBAL_RATE_LIMIT_REQ_PER_MINUTE,ARTIFACT_REPO_NAME,VALIDATOR_ENDPOINT,TRANSITLAND_API_KEY,OPERATIONS_OAUTH2_CLIENT_ID,TDG_API_TOKEN,WEB_APP_REVALIDATE_URL,WEB_APP_REVALIDATE_SECRET,BREVO_API_ANNOUNCEMENTS_LIST_ID
+          scripts/replace-variables.sh -in_file infra/vars.tfvars.rename_me -out_file infra/vars.tfvars -variables PROJECT_ID,REGION,ENVIRONMENT,DEPLOYER_SERVICE_ACCOUNT,FEED_API_IMAGE_VERSION,OAUTH2_CLIENT_ID,OAUTH2_CLIENT_SECRET,GLOBAL_RATE_LIMIT_REQ_PER_MINUTE,ARTIFACT_REPO_NAME,VALIDATOR_ENDPOINT,TRANSITLAND_API_KEY,OPERATIONS_OAUTH2_CLIENT_ID,TDG_API_TOKEN,WEB_APP_REVALIDATE_URL,WEB_APP_REVALIDATE_SECRET,BREVO_API_ANNOUNCEMENTS_LIST_ID,FEED_REQUEST_NOTIFICATIONS_ENABLED -optional_variables FEED_REQUEST_ISSUE_TITLE_PREFIX
 
       - uses: hashicorp/setup-terraform@v4
         with:
