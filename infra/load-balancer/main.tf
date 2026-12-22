@@ -94,6 +94,7 @@ resource "google_compute_backend_service" "feed_api_lb_backend" {
   security_policy = google_compute_security_policy.policy_rate_limiting.name
 
   iap {
+    enabled              = true
     oauth2_client_id     = var.oauth2_client_id
     oauth2_client_secret = var.oauth2_client_secret
   }
