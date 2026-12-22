@@ -56,7 +56,7 @@ generation, `with_db_session`, error handling, and shared code symlinked into fu
     an upsert, not a lock.
   - `completed` is never reclaimed; call `release_for_retry` to redo finished work.
   - Heartbeat long work, or the 30 minute lease expires and another worker takes over.
-- **Used by:** [Parquet builder](../../functions-python/parquet_builder/README.md), [parquet feed browsing](../parquet-feed-browsing.md), [validation reports](../../functions-python/tasks_executor/src/tasks/validation_reports/README.md), [notification dispatch](../notifications.md), seal of reliability.
+- **Used by:** [Parquet builder](../../functions-python/parquet_builder/README.md), [GTFS validator worker](../../functions-python/gtfs_validator_worker/README.md), [parquet feed browsing](../parquet-feed-browsing.md), [validation reports](../../functions-python/tasks_executor/src/tasks/validation_reports/README.md), [notification dispatch](../notifications.md), seal of reliability.
   See the [detail page](task-execution-tracking.md).
 - **Legacy, do not extend:** `DatasetTraceService` / `BatchExecutionService` in
   `functions-python/dataset_service` (Datastore), still used by `batch_datasets`,
@@ -86,7 +86,7 @@ generation, `with_db_session`, error handling, and shared code symlinked into fu
   - An unknown measure routes to the largest size.
   - A per-feed override decides on its own.
   - Tiers in code must match the size map in `infra/functions-python/main.tf`.
-- **Used by:** [Parquet builder](../../functions-python/parquet_builder/README.md), [parquet feed browsing](../parquet-feed-browsing.md). See the [detail page](tshirt-sizing.md).
+- **Used by:** [Parquet builder](../../functions-python/parquet_builder/README.md), [GTFS validator worker](../../functions-python/gtfs_validator_worker/README.md), [parquet feed browsing](../parquet-feed-browsing.md). See the [detail page](tshirt-sizing.md).
 
 ## Cloud Tasks enqueue
 
@@ -119,7 +119,8 @@ generation, `with_db_session`, error handling, and shared code symlinked into fu
     (`/v1/operations/feeds/{id}/config/{namespace}/{key}`).
 - **Used by:** `feed_download/http_headers` (feed downloads, `_get_http_headers_override` in
   `helpers/utils.py`),
-  `parquet_builder/size` ([Parquet builder](../../functions-python/parquet_builder/README.md)).
+  `parquet_builder/size` ([Parquet builder](../../functions-python/parquet_builder/README.md)),
+  `gtfs_validator/size` ([GTFS validator worker](../../functions-python/gtfs_validator_worker/README.md)).
 
 ## User feature flags
 

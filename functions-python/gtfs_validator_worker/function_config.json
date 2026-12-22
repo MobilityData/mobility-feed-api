@@ -1,0 +1,24 @@
+{
+  "name": "gtfs-validator",
+  "description": "Validates a stored GTFS dataset with the GTFS validator CLI and publishes its reports. Deployed as a container on Cloud Run, see Dockerfile.",
+  "entry_point": "main:app",
+  "timeout": 3600,
+  "include_folders": [
+    "helpers"
+  ],
+  "include_api_folders": [
+    "database_gen",
+    "database",
+    "common"
+  ],
+  "environment_variables": [
+    { "key": "DATASETS_BUCKET_NAME" },
+    { "key": "VALIDATOR_WORKDIR" },
+    { "key": "JVM_NON_HEAP_MB" },
+    { "key": "PROCESS_VALIDATION_REPORT_QUEUE" }
+  ],
+  "secret_environment_variables": [
+    { "key": "FEEDS_DATABASE_URL" }
+  ],
+  "max_instance_request_concurrency": 1
+}

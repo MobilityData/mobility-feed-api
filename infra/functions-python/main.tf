@@ -4,6 +4,10 @@ terraform {
       source  = "hashicorp/google"
       version = ">= 5.34.0"
     }
+    # For in-memory volumes on Cloud Run v2 services, which 5.34.0 does not have.
+    google-beta = {
+      source = "hashicorp/google-beta"
+    }
   }
 }
 #
@@ -23,7 +27,9 @@ terraform {
 #
 
 locals {
-  deployment_timestamp   = formatdate("YYYYMMDDhhmmss", timestamp())
+  # plantimestamp() keeps queue names known at plan time; with timestamp() the google provider drops
+  # every key of an environment_variables map that references them and the apply fails.
+  deployment_timestamp   = formatdate("YYYYMMDDhhmmss", plantimestamp())
   function_tokens_config = jsondecode(file("${path.module}../../../functions-python/tokens/function_config.json"))
   function_tokens_zip    = "${path.module}/../../functions-python/tokens/.dist/tokens.zip"
 
@@ -2358,4 +2364,166 @@ resource "google_project_iam_member" "service_account_workflow_act_as_binding" {
   project = var.project_id
   role    = "roles/iam.serviceAccountUser" #iam.serviceAccounts.actAs
   member  = "serviceAccount:${google_service_account.functions_service_account.email}"
+}
+
+# GTFS validation worker: the validator CLI in a container (functions-python/gtfs_validator_worker),
+# one Cloud Run service and one queue per size. Starting numbers; dev measurements replace them.
+# The JVM heap is memory - volume - JVM_NON_HEAP_MB, and must match SIZE_TIERS in
+# functions-python/helpers/validator_policy.py.
+locals {
+  gtfs_validator_image = "${var.gcp_region}-docker.pkg.dev/${var.project_id}/${var.docker_repository_name}/gtfs-validator-worker:${var.image_version}"
+  gtfs_validator_sizes = {
+    s = {
+      memory         = "2Gi"
+      cpu            = "1"
+      volume         = "512Mi"
+      non_heap_mb    = 768
+      max_instances  = 40
+      max_dispatches = 30
+    }
+    m = {
+      memory         = "8Gi"
+      cpu            = "2"
+      volume         = "1Gi"
+      non_heap_mb    = 1024
+      max_instances  = 20
+      max_dispatches = 10
+    }
+    l = {
+      # Today's web validator runs every feed on 16Gi.
+      memory         = "16Gi"
+      cpu            = "4"
+      volume         = "2Gi"
+      non_heap_mb    = 1536
+      max_instances  = 5
+      max_dispatches = 5
+    }
+  }
+}
+
+data "google_project" "project" {
+  project_id = var.project_id
+}
+
+resource "google_cloud_tasks_queue" "gtfs_validator_task_queue" {
+  for_each = local.gtfs_validator_sizes
+  project  = var.project_id
+  location = var.gcp_region
+  name     = "gtfs-validator-queue-${each.key}-${var.environment}-${local.deployment_timestamp}"
+
+  rate_limits {
+    max_concurrent_dispatches = each.value.max_dispatches
+    max_dispatches_per_second = 1
+  }
+
+  retry_config {
+    # The worker records failures and re-queues resource failures one size up itself.
+    max_attempts = 1
+  }
+}
+
+resource "google_cloud_run_v2_service" "gtfs_validator" {
+  # google-beta: the google provider pinned here has no `empty_dir` volume.
+  provider = google-beta
+  for_each = local.gtfs_validator_sizes
+  name     = "gtfs-validator-${each.key}-${var.environment}"
+  project  = var.project_id
+  location = var.gcp_region
+  # Cloud Tasks counts as internal traffic.
+  ingress             = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+  deletion_protection = false
+  depends_on          = [google_secret_manager_secret_iam_member.secret_iam_member]
+
+  # Invoked by Cloud Tasks as this same service account, which has run.invoker
+  # project-wide (google_project_iam_member.invoking).
+  template {
+    service_account                  = google_service_account.functions_service_account.email
+    max_instance_request_concurrency = 1
+    # The Cloud Tasks dispatch deadline is 30 minutes at most. The worker stops the
+    # JVM before this (VALIDATOR_DEADLINE_SECONDS), so no run outlives its request.
+    timeout = "1800s"
+    # Full Linux: the heap budget reads the cgroup limit and the tmpfs size.
+    execution_environment = "EXECUTION_ENVIRONMENT_GEN2"
+    scaling {
+      min_instance_count = 0
+      max_instance_count = each.value.max_instances
+    }
+    vpc_access {
+      connector = data.google_vpc_access_connector.vpc_connector.id
+      egress    = "PRIVATE_RANGES_ONLY"
+    }
+    volumes {
+      name = "in-memory"
+      empty_dir {
+        medium     = "MEMORY"
+        size_limit = each.value.volume
+      }
+    }
+    containers {
+      image = local.gtfs_validator_image
+      resources {
+        limits = {
+          cpu    = each.value.cpu
+          memory = each.value.memory
+        }
+      }
+      volume_mounts {
+        name       = "in-memory"
+        mount_path = "/tmp/in-memory"
+      }
+      env {
+        name  = "ENVIRONMENT"
+        value = var.environment
+      }
+      env {
+        name  = "PROJECT_ID"
+        value = var.project_id
+      }
+      env {
+        name  = "PROJECT_NUMBER"
+        value = data.google_project.project.number
+      }
+      env {
+        name  = "GCP_REGION"
+        value = var.gcp_region
+      }
+      env {
+        name  = "SERVICE_ACCOUNT_EMAIL"
+        value = google_service_account.functions_service_account.email
+      }
+      env {
+        name  = "DATASETS_BUCKET_NAME"
+        value = "${var.datasets_bucket_name}-${var.environment}"
+      }
+      env {
+        name  = "VALIDATOR_WORKDIR"
+        value = "/tmp/in-memory"
+      }
+      env {
+        name  = "JVM_NON_HEAP_MB"
+        value = each.value.non_heap_mb
+      }
+      env {
+        name  = "PROCESS_VALIDATION_REPORT_QUEUE"
+        value = google_cloud_tasks_queue.cloud_tasks_2x_rate_queue.name
+      }
+      # The worker re-queues a run one size up after running out of memory or disk.
+      dynamic "env" {
+        for_each = local.gtfs_validator_sizes
+        content {
+          name  = "GTFS_VALIDATOR_QUEUE_${upper(env.key)}"
+          value = google_cloud_tasks_queue.gtfs_validator_task_queue[env.key].name
+        }
+      }
+      env {
+        name = "FEEDS_DATABASE_URL"
+        value_source {
+          secret_key_ref {
+            secret  = "${upper(var.environment)}_FEEDS_DATABASE_URL"
+            version = "latest"
+          }
+        }
+      }
+    }
+  }
 }

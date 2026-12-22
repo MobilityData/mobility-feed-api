@@ -1061,6 +1061,112 @@ def _enqueue_parquet_build(
     )
 
 
+def gtfs_validator_service_url(size: "Size") -> str:
+    """The deterministic Cloud Run URL of the validator worker for this size."""
+    from shared.helpers.sizing import function_name
+    from shared.helpers.validator_policy import WORKER_BASE
+
+    service = function_name(WORKER_BASE, size, os.getenv("ENVIRONMENT"))
+    return (
+        f"https://{service}-{os.getenv('PROJECT_NUMBER')}."
+        f"{os.getenv('GCP_REGION')}.run.app"
+    )
+
+
+def create_http_gtfs_validator_task(
+    feed_stable_id: str,
+    dataset_stable_id: str,
+    size: Optional["Size"] = None,
+    bypass_db_update: bool = False,
+    variant_basis: Optional[str] = None,
+    override: Optional[str] = None,
+) -> None:
+    """Queue a GTFS validation on the worker sized for it.
+
+    Raises if the task could not be created, like the Parquet builder's. Defaults to
+    the largest size. Unnamed for the same reason: the worker's claim deduplicates.
+    """
+    from google.cloud import tasks_v2
+    from google.protobuf import timestamp_pb2
+    from shared.common.gcp_utils import create_http_task_with_name
+    from shared.helpers.sizing import LARGEST, queue_env_var
+    from shared.helpers.validator_policy import QUEUE_PREFIX
+    import json
+
+    size = size or LARGEST
+    queue_env = queue_env_var(QUEUE_PREFIX, size)
+    queue_name = os.getenv(queue_env)
+    if not queue_name:
+        raise RuntimeError(f"{queue_env} is not set")
+
+    body = json.dumps(
+        {
+            "feed_id": feed_stable_id,
+            "dataset_id": dataset_stable_id,
+            "bypass_db_update": bypass_db_update,
+            "variant_basis": variant_basis,
+            "override": override,
+        }
+    ).encode()
+    proto_time = timestamp_pb2.Timestamp()
+    proto_time.GetCurrentTime()
+
+    logging.info(
+        "Enqueuing validation of %s on the %s worker", dataset_stable_id, size.value
+    )
+    service_url = gtfs_validator_service_url(size)
+    create_http_task_with_name(
+        client=tasks_v2.CloudTasksClient(),
+        body=body,
+        url=f"{service_url}/tasks/validate-dataset",
+        oidc_audience=service_url,
+        project_id=os.getenv("PROJECT_ID"),
+        gcp_region=os.getenv("GCP_REGION"),
+        queue_name=queue_name,
+        task_name=None,
+        task_time=proto_time,
+        http_method=tasks_v2.HttpMethod.POST,
+        timeout_s=1800,
+        raise_on_error=True,
+    )
+
+
+def create_http_process_validation_report_task(
+    feed_stable_id: str, dataset_stable_id: str, validator_version: str
+) -> None:
+    """Queue `process-validation-report`, with the payload the workflow sends today."""
+    from google.cloud import tasks_v2
+    from google.protobuf import timestamp_pb2
+    from shared.common.gcp_utils import create_http_task_with_name
+    import json
+
+    project_id = os.getenv("PROJECT_ID")
+    gcp_region = os.getenv("GCP_REGION")
+    proto_time = timestamp_pb2.Timestamp()
+    proto_time.GetCurrentTime()
+    create_http_task_with_name(
+        client=tasks_v2.CloudTasksClient(),
+        body=json.dumps(
+            {
+                "feed_id": feed_stable_id,
+                "dataset_id": dataset_stable_id,
+                "validator_version": validator_version,
+            }
+        ).encode(),
+        url=(
+            f"https://{gcp_region}-{project_id}.cloudfunctions.net/"
+            "process-validation-report"
+        ),
+        project_id=project_id,
+        gcp_region=gcp_region,
+        queue_name=os.getenv("PROCESS_VALIDATION_REPORT_QUEUE"),
+        task_name=None,
+        task_time=proto_time,
+        http_method=tasks_v2.HttpMethod.POST,
+        raise_on_error=True,
+    )
+
+
 def create_http_gtfs_datasets_comparer_task(
     feed_stable_id: str,
     base_dataset_stable_id: str,
