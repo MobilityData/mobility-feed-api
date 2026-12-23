@@ -24,7 +24,7 @@ import zipfile
 import shutil
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Optional, List
+from typing import Optional, List, Tuple
 
 import functions_framework
 from cloudevents.http import CloudEvent
@@ -78,6 +78,7 @@ class DatasetFile:
     file_md5_hash: Optional[str] = None
     hosted_url: Optional[str] = None
     zipped_size: Optional[int] = None
+    downloaded_at: Optional[datetime] = None
 
 
 class DatasetProcessor:
@@ -243,11 +244,12 @@ class DatasetProcessor:
         source_file_path,
         dataset_stable_id,
         public=True,
-    ) -> Optional[str]:
+    ) -> Tuple[Optional[str], Optional[datetime]]:
         """
         Uploads the dataset zip file to GCP storage as latest.zip and versioned zip,
         asking the CDN to drop its cached latest.zip once latest.zip is replaced.
-        Returns the MD5 hash (hex) of the uploaded file as provided by GCS.
+        Returns the MD5 hash (hex) of the uploaded file and the time the versioned zip
+        was written, both as provided by GCS.
         """
         bucket = storage.Client().get_bucket(self.bucket_name)
         latest_path = latest_dataset_object_name(self.feed_stable_id)
@@ -257,6 +259,7 @@ class DatasetProcessor:
         ]
 
         md5_hash_hex = None
+        stored_at = None
         for target_path in target_paths:
             blob = bucket.blob(target_path)
             if target_path == latest_path:
@@ -272,7 +275,9 @@ class DatasetProcessor:
             self.logger.info(f"Uploaded {blob.public_url}")
             if blob.md5_hash:
                 md5_hash_hex = base64.b64decode(blob.md5_hash).hex()
-        return md5_hash_hex
+            # The versioned zip is uploaded last, so its time is the one returned.
+            stored_at = blob.time_created
+        return md5_hash_hex, stored_at
 
     def invalidate_latest_dataset_cache(self):
         """
@@ -436,7 +441,7 @@ class DatasetProcessor:
                 self.logger.info(
                     f"Creating file {dataset_full_path} in bucket {self.bucket_name}"
                 )
-                file_md5_hash = self.upload_dataset_zip_to_storage(
+                file_md5_hash, stored_at = self.upload_dataset_zip_to_storage(
                     temp_file_path,
                     dataset_stable_id,
                     public=public,
@@ -460,6 +465,7 @@ class DatasetProcessor:
                         if os.path.exists(temp_file_path)
                         else None
                     ),
+                    downloaded_at=stored_at,
                 )
 
             self.logger.info(
@@ -577,7 +583,7 @@ class DatasetProcessor:
                     note=None,
                     hash=dataset_file.file_sha256_hash,
                     hash_md5=dataset_file.file_md5_hash,
-                    downloaded_at=func.now(),
+                    downloaded_at=dataset_file.downloaded_at or func.now(),
                     hosted_url=dataset_file.hosted_url,
                     gtfsfiles=(
                         dataset_file.extracted_files
