@@ -39,6 +39,8 @@ tags:
     description: "Licenses of the Mobility Database"
   - name: "locations"
     description: "Locations in the Mobility Database"
+  - name: "feed_requests"
+    description: "Requests to add or update a feed in the Mobility Database"
 
 paths:
   /v1/feeds:
@@ -62,7 +64,7 @@ paths:
       responses:
         200:
           description: >
-            Successful pull of the feeds common info. 
+            Successful pull of the feeds common info.
             This info has a reduced set of fields that are common to all types of feeds.
           content:
             application/json:
@@ -677,6 +679,41 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/MatchingLicenses"
+  /v1/feeds/requests:
+    post:
+      description: >
+        Submit a request to add a GTFS or GTFS Realtime feed to the Mobility Database.
+        The request is stored with status `pending` and a GitHub issue is opened for it.
+        No feed is created until the request is reviewed and approved by a member of MobilityData.
+        Only `request_type` `add` is supported for now.
+        Requires an authenticated, non-guest user.
+      tags:
+        - "feed_requests"
+      operationId: createFeedRequest
+      security:
+        - Authentication: []
+      requestBody:
+        description: The feed request to submit.
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateFeedRequest"
+      responses:
+        "201":
+          description: The feed request was created.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeedRequestCreated"
+        "401":
+          description: The user identity could not be determined from the token.
+        "403":
+          description: Guest users cannot submit feed requests.
+        "422":
+          description: The request body is invalid.
+        "502":
+          description: The GitHub issue for the request could not be created. The request was not stored.
 components:
   schemas:
     Redirect:
@@ -766,7 +803,7 @@ components:
               example: deprecated
             official:
               description: >
-                A boolean value indicating if the feed is official or not. 
+                A boolean value indicating if the feed is official or not.
                 Official feeds are provided by the transit agency or a trusted source.
               type: boolean
               example: true
@@ -787,7 +824,7 @@ components:
               example: true
             feed_name:
               description: >
-                An optional description of the data feed, e.g to specify if the data feed is an aggregate of 
+                An optional description of the data feed, e.g to specify if the data feed is an aggregate of
                 multiple providers, or which network is represented by the feed.
               type: string
               example: Bus
@@ -896,7 +933,7 @@ components:
       properties:
         version:
           description: >
-            The version of the GBFS specification that the feed is using. 
+            The version of the GBFS specification that the feed is using.
             This is a string that follows the semantic versioning format.
           type: string
           example: 2.3
@@ -974,7 +1011,7 @@ components:
           example: https://gbfs.citibikenyc.com/gbfs/system_information.json
         language:
           description: >
-            The language of the endpoint. This is the language that the endpoint is available in for versions 2.3 
+            The language of the endpoint. This is the language that the endpoint is available in for versions 2.3
             and prior.
           type: string
           example: en
@@ -1106,7 +1143,7 @@ components:
           example: Los Angeles Department of Transportation (LADOT, DASH, Commuter Express)
         feed_name:
           description: >
-            An optional description of the data feed, e.g to specify if the data feed is an aggregate of 
+            An optional description of the data feed, e.g to specify if the data feed is an aggregate of
             multiple providers, or which network is represented by the feed.
           type: string
           example: Bus
@@ -1175,7 +1212,7 @@ components:
 
     FeedReliabilitySummary:
       description: >
-        A summary of the feed's Seal of Reliability. `null` when the feed has never been evaluated. 
+        A summary of the feed's Seal of Reliability. `null` when the feed has never been evaluated.
         Use `GET /v1/gtfs_feeds/{id}/reliability` for the per-criterion breakdown.
       type: object
       nullable: true
@@ -1249,7 +1286,7 @@ components:
           description: >
             Descriptive status of the feed's seal. `has_seal` is true only when this is `granted`.
             `not_granted`: at least one criterion is failing. `unknown`: none is failing, but not
-            every criterion has been evaluated yet. `never_evaluated`: none of the criteria has 
+            every criterion has been evaluated yet. `never_evaluated`: none of the criteria has
             been evaluated yet.
           type: string
           enum:
@@ -1681,7 +1718,7 @@ components:
           example: mdb-1210-202402121801
         hosted_url:
           description: >
-            As a convenience, the URL of the latest uploaded dataset hosted by MobilityData. 
+            As a convenience, the URL of the latest uploaded dataset hosted by MobilityData.
             It should be the same URL as the one found in the latest dataset id dataset.
             An alternative way to find this is to use the latest dataset id to obtain the dataset and then use its hosted_url.
           type: string
@@ -1795,7 +1832,7 @@ components:
       type: object
       properties:
         external_id:
-          description: | 
+          description: |
             The ID that can be used to find the feed data in an external or legacy database.
             <ul>
               <li><b>JBDA</b>: Automatically imported from http://docs.gtfs-data.jp/api.v2.html. Pattern is jbda-<organisation_id>-<feed_id>.</li>
@@ -1847,7 +1884,7 @@ components:
           example: 2
         authentication_info_url:
           description: >
-            Contains a URL to a human-readable page describing how the authentication should be performed and how credentials can be created. 
+            Contains a URL to a human-readable page describing how the authentication should be performed and how credentials can be created.
             This field is required for `authentication_type=1` and `authentication_type=2`.
           type: string
           format: url
@@ -1894,7 +1931,7 @@ components:
       properties:
         country_code:
           description: >
-            ISO 3166-1 alpha-2 code designating the country where the system is located. 
+            ISO 3166-1 alpha-2 code designating the country where the system is located.
             For a list of valid codes [see here](https://unece.org/trade/uncefact/unlocode-country-subdivisions-iso-3166-2).
           type: string
           example: US
@@ -1904,7 +1941,7 @@ components:
           example: United States
         subdivision_name:
           description: >
-            ISO 3166-2 english subdivision name designating the subdivision (e.g province, state, region) where the system is located. 
+            ISO 3166-2 english subdivision name designating the subdivision (e.g province, state, region) where the system is located.
             For a list of valid names [see here](https://unece.org/trade/uncefact/unlocode-country-subdivisions-iso-3166-2).
           type: string
           example: California
@@ -2524,8 +2561,210 @@ components:
     MatchingLicenses:
       description: List of MatchingLicense
       type: array
-      items: 
+      items:
         $ref: "#/components/schemas/MatchingLicense"
+
+    CreateFeedRequest:
+      description: A request to add a GTFS or GTFS Realtime feed to the Mobility Database.
+      type: object
+      required:
+        - request_type
+        - data_type
+        - provider
+        - location
+      properties:
+        request_type:
+          description: >
+              * add - Add a new feed.
+              * update - Update an existing feed.
+          type: string
+          enum:
+            - add
+            - update
+          example: add
+        current_stable_id:
+          description: The current stable ID of the feed to update. Required when `request_type` is `update`.
+          type: string
+          example: mdb-1210
+        data_type:
+          type: string
+          enum:
+            - gtfs
+            - gtfs_rt
+          example: gtfs
+        provider:
+          description: A commonly used name for the transit provider included in the feed.
+          type: string
+          minLength: 1
+          example: Los Angeles Department of Transportation (LADOT, DASH, Commuter Express)
+        name:
+          description: An optional description of the feed, e.g. to specify if the feed is an aggregate of multiple providers.
+          type: string
+          example: Commuter Express
+        official_producer:
+          description: Whether the submitter works for the transit provider or is the official producer of the feed.
+          type: boolean
+          example: true
+        official_feed:
+          description: Whether the feed is the official source of the transit provider's data.
+          type: string
+          enum:
+            - "yes"
+            - "no"
+            - unsure
+          example: "yes"
+        location:
+          $ref: "#/components/schemas/FeedRequestLocation"
+        producer_url:
+          description: URL where the producer is providing the dataset. Required when `data_type` is `gtfs`.
+          type: string
+          format: url
+          example: https://ladotbus.com/gtfs
+        realtime:
+          $ref: "#/components/schemas/FeedRequestRealtimeUrls"
+        license_url:
+          description: URL of the license of the feed.
+          type: string
+          format: url
+          example: https://creativecommons.org/licenses/by/4.0/
+        empty_license_usage:
+          description: >
+            How the feed may be used when no license is provided.
+            Required when no `license_url` is provided.
+          type: string
+          example: The data can be used freely.
+        authentication_type:
+          description: >
+            Defines the type of authentication required to access the feed URLs. Valid values for this field are:
+              * 0 or (empty) - No authentication required.
+              * 1 - The authentication requires an API key, passed as the value of the parameter api_key_parameter_name in the URL.
+              * 2 - The authentication requires an HTTP header, passed as the value of the header api_key_parameter_name in the HTTP request.
+            When not provided, the authentication type is assumed to be 0.
+          type: integer
+          enum:
+            - 0
+            - 1
+            - 2
+          example: 0
+        authentication_info_url:
+          description: >
+            URL of a human-readable page describing how to get credentials.
+            Required for `authentication_type=1` and `authentication_type=2`.
+          type: string
+          format: url
+          example: https://apidevelopers.ladottransit.com
+        api_key_parameter_name:
+          description: The name of the URL parameter or HTTP header that carries the API key.
+          type: string
+          example: Ocp-Apim-Subscription-Key
+        data_producer_email:
+          description: An email address to contact the data producer.
+          type: string
+          example: someEmail@ladotbus.com
+        update_frequency:
+          description: How often the feed is updated.
+          type: string
+          example: monthly
+        unofficial_description:
+          description: Why the feed is not official and how it is produced, for unofficial feeds.
+          type: string
+        interested_in_quality_audit:
+          description: Whether the producer is interested in a data quality audit.
+          type: boolean
+          example: false
+        user_interview_email:
+          description: An email address to contact the submitter for a user interview.
+          type: string
+        tools_used:
+          description: The tools used to produce the feed.
+          type: string
+        has_logo_permission:
+          description: Whether MobilityData may display the transit provider's logo.
+          type: boolean
+          example: false
+
+    FeedRequestLocation:
+      description: The location served by the feed.
+      type: object
+      required:
+        - country_code
+      properties:
+        country_code:
+          description: ISO 3166-1 alpha-2 code designating the country where the system is located.
+          type: string
+          example: US
+        subdivision_name:
+          description: ISO 3166-2 english subdivision name designating the subdivision (e.g province, state, region) where the system is located.
+          type: string
+          example: California
+        municipality:
+          description: Primary municipality in english in which the transit system is located.
+          type: string
+          example: Los Angeles
+
+    FeedRequestRealtimeUrls:
+      description: The GTFS Realtime URLs of the feed. At least one entity URL is required when `data_type` is `gtfs_rt`.
+      type: object
+      properties:
+        trip_updates_url:
+          type: string
+          format: url
+          example: https://ladotbus.com/gtfs-rt/trip-updates
+        vehicle_positions_url:
+          type: string
+          format: url
+          example: https://ladotbus.com/gtfs-rt/vehicle-positions
+        service_alerts_url:
+          type: string
+          format: url
+          example: https://ladotbus.com/gtfs-rt/alerts
+        reference_schedule_url:
+          description: URL of the GTFS Schedule feed the realtime feed relates to.
+          type: string
+          format: url
+          example: https://ladotbus.com/gtfs
+
+    FeedRequestCreated:
+      description: A feed request that was created.
+      type: object
+      required:
+        - id
+        - request_type
+        - status
+        - created_at
+      properties:
+        id:
+          description: Unique identifier of the feed request.
+          type: string
+          example: 3f2b8c9e-5a1d-4c7e-9b0a-2d6f1e8a7c43
+        request_type:
+          type: string
+          enum:
+            - add
+            - update
+          example: add
+        status:
+          description: >
+            The review status of the request.
+              * pending - Waiting for review.
+              * approved - Approved and applied.
+              * rejected - Rejected by a reviewer.
+          type: string
+          enum:
+            - pending
+            - approved
+            - rejected
+          example: pending
+        github_issue_url:
+          description: URL of the GitHub issue opened for the request, if one was created.
+          type: string
+          nullable: true
+          example: https://github.com/MobilityData/mobility-database-catalogs/issues/1234
+        created_at:
+          description: The date and time the request was created, in ISO 8601 date-time format.
+          type: string
+          format: date-time
+          example: 2026-12-02T15:04:05Z
 
   parameters:
     status:
