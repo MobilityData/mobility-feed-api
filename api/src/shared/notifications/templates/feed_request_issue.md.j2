@@ -1,0 +1,59 @@
+{#- Markdown body of the GitHub issue opened for an add feed request (feeds/impl/feed_request_notifications.py).
+    Rendered without autoescape, since the output is markdown. User text goes through the `text` filter
+    (one line, no @ mentions) and URLs in table cells through `cell` (escapes |).
+    Contact emails are left out on purpose: the issue is public. -#}
+# Agency name/Transit Provider: {{ provider | text }}
+
+### Location
+{{ location }}
+
+## Details
+
+#### Data type
+{{ data_type }}
+
+#### Issue type
+New feed
+{% if name %}
+
+#### Name
+{{ name | text }}
+{% endif %}
+
+## URLs
+| Feed | URL |
+|---|---|
+{% for label, url in url_rows %}
+| {{ label }} | {{ url | cell }} |
+{% endfor %}
+
+## Authentication
+#### Authentication type
+{{ authentication_type }}
+{% if authentication_info_url %}
+
+#### Link to how to sign up for authentication credentials (API KEY)
+{{ authentication_info_url | text }}
+{% endif %}
+{% if api_key_parameter_name %}
+
+#### HTTP header or API key parameter name
+{{ api_key_parameter_name | text }}
+{% endif %}
+
+## Additional details
+- Official producer: {{ official_producer }}
+- Official feed: {{ official_feed }}
+- License: {{ (license_url | text) or "Not specified" }}
+{% if empty_license_usage %}
+- Usage without a license: {{ empty_license_usage | text }}
+{% endif %}
+{% if update_frequency %}
+- Update frequency: {{ update_frequency | text }}
+{% endif %}
+{% if unofficial_description %}
+- Unofficial feed description: {{ unofficial_description | text }}
+{% endif %}
+
+## View more details
+Feed request ID: `{{ request_id }}`

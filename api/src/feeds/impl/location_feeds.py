@@ -40,6 +40,17 @@ def resolve_continent_code(db_session: Session, continent: str) -> Optional[str]
     ).scalar_one_or_none()
 
 
+def get_continent_name(db_session: Session, country_code: Optional[str]) -> Optional[str]:
+    """The name of the continent of an ISO 3166-1 alpha-2 country code, case-insensitive. None when it is unknown."""
+    if not country_code or not country_code.strip():
+        return None
+    return db_session.execute(
+        select(Continent.name)
+        .join(CountryContinent, CountryContinent.continent_code == Continent.code)
+        .where(CountryContinent.country_code == country_code.strip().upper())
+    ).scalar_one_or_none()
+
+
 def location_groups(location_id: int) -> Select:
     """The location groups containing the location. An unknown id has no group.
 

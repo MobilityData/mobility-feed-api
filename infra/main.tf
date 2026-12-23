@@ -109,6 +109,11 @@ module "feed-api" {
   brevo_api_announcements_list_id = var.brevo_api_announcements_list_id
   user_data_retention_days        = var.user_data_retention_days
 
+  feed_request_notifications_enabled = var.feed_request_notifications_enabled
+  feed_request_issue_title_prefix    = var.feed_request_issue_title_prefix
+  feed_request_github_token          = var.feed_request_github_token
+  feed_request_slack_webhook_url     = var.feed_request_slack_webhook_url
+
   source = "./feed-api"
 }
 
