@@ -37,8 +37,7 @@ variable "python_runtime" {
 
 variable "gtfs_datasets_storage_bucket" {
   type        = string
-  description = "Name of the bucket where the GTFS datasets are stored"
-  default     = "mobilitydata-datasets"
+  description = "Name of the bucket where the GTFS datasets are stored (batch module)"
 }
 
 variable "gbfs_snapshots_storage_bucket" {

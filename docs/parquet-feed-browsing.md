@@ -439,8 +439,8 @@ bucket itself has to cooperate.
   and the viewer reports it as "no tables found" - so if a freshly deployed environment
   cannot load any table while the objects are plainly present, check this first.
 
-  The CORS block lives in the `infra/batch` module, so it is applied by the
-  `datasets-batch-deployer` workflow, not by a functions deploy.
+  The CORS block lives in the `infra/batch` module, which the API deploy
+  (`api-deployer` workflow) applies as part of the root stack.
 
 ---
 

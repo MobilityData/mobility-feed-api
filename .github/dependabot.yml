@@ -95,7 +95,6 @@ updates:
     directories:
       # Root modules only: their lock files pin the providers.
       - "/infra"
-      - "/infra/batch"
       - "/infra/postgresql"
       - "/infra/terraform-init"
     schedule:

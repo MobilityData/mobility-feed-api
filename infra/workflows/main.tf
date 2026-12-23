@@ -27,7 +27,7 @@ resource "google_service_account" "workflows_service_account" {
 
 # Grant permissions to the service account
 resource "google_storage_bucket_iam_member" "object_user" {
-  bucket  = "${var.datasets_bucket_name}-${var.environment}"
+  bucket  = var.datasets_bucket_name
   role    = "roles/storage.objectUser"
   member  = "serviceAccount:${google_service_account.workflows_service_account.email}"
 }
@@ -90,7 +90,7 @@ resource "google_workflows_workflow" "gtfs_validator_execution" {
   description             = "Execute GTFS Validator"
   service_account         = google_service_account.workflows_service_account.id
   user_env_vars = {
-    datasets_bucket_name  = "${var.datasets_bucket_name}-${var.environment}"
+    datasets_bucket_name  = var.datasets_bucket_name
     reports_bucket_name   = lower(var.environment) == "prod" ? var.reports_bucket_name : "stg-${var.reports_bucket_name}"
     validator_endpoint    = var.validator_endpoint
     environment           = lower(var.environment)
@@ -120,7 +120,7 @@ resource "google_eventarc_trigger" "gtfs_validator_trigger" {
   }
   matching_criteria {
     attribute = "resourceName"
-    value     = "projects/_/buckets/${var.datasets_bucket_name}-${var.environment}/objects/*/*/*.zip"
+    value     = "projects/_/buckets/${var.datasets_bucket_name}/objects/*/*/*.zip"
     operator = "match-path-pattern"
   }
 

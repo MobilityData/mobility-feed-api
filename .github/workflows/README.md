@@ -55,19 +55,6 @@ This folder contains GitHub Actions workflows. Below is a concise, hierarchical 
       - Trigger: Manual run and call from release.yml.
 
 ## Functions / Batch
-- [datasets-batch-deployer.yml](https://github.com/MobilityData/mobility-feed-api/blob/main/.github/workflows/datasets-batch-deployer.yml)
-  - Description: Reusable workflow to deploy datasets batch Cloud Run/Functions.
-  - Called by:
-    - [datasets-batch-deployer-dev.yml](https://github.com/MobilityData/mobility-feed-api/blob/main/.github/workflows/datasets-batch-deployer-dev.yml)
-      - Description: Deploys batch pipelines to DEV.
-      - Trigger: Manual run or `workflow_call`.
-    - [datasets-batch-deployer-qa.yml](https://github.com/MobilityData/mobility-feed-api/blob/main/.github/workflows/datasets-batch-deployer-qa.yml)
-      - Description: Deploys batch pipelines to QA.
-      - Trigger: Manual run or `workflow_call`.
-    - [datasets-batch-deployer-prod.yml](https://github.com/MobilityData/mobility-feed-api/blob/main/.github/workflows/datasets-batch-deployer-prod.yml)
-      - Description: Deploys batch pipelines to PROD.
-      - Trigger: Manual run or `workflow_call`.
-
 - [validator-update.yml](https://github.com/MobilityData/mobility-feed-api/blob/main/.github/workflows/validator-update.yml)
   - Description: After a GTFS validator release, schedules `rebuild_missing_validation_reports` 24 hours later with `force_update: true`, so that the latest datasets of published feeds get a report from the new version. See [Validator releases](../../docs/ValidatorRelease.md).
   - Trigger: Manual run, or the `gtfs-validator-release` repository dispatch sent by the gtfs-validator release.

@@ -37,9 +37,6 @@ locals {
   vpc_connector_name    = lower(var.environment) == "dev" ? "vpc-connector-qa" : "vpc-connector-${lower(var.environment)}"
   vpc_connector_project = lower(var.environment) == "dev" ? "mobility-feeds-qa" : var.project_id
 
-  # This is as a constant due to the existent of two independent infra modules
-  batchfunctions_sa_email = "batchfunctions-service-account@${var.project_id}.iam.gserviceaccount.com"
-
   function_process_validation_report_config = jsondecode(file("${path.module}/../../functions-python/process_validation_report/function_config.json"))
   function_process_validation_report_zip    = "${path.module}/../../functions-python/process_validation_report/.dist/process_validation_report.zip"
   public_hosted_datasets_url                = lower(var.environment) == "prod" ? "https://${var.public_hosted_datasets_dns}" : "https://${var.environment}-${var.public_hosted_datasets_dns}"
@@ -166,14 +163,6 @@ data "google_vpc_access_connector" "vpc_connector" {
   project = local.vpc_connector_project
 }
 
-data "google_pubsub_topic" "datasets_batch_topic" {
-  name = "datasets-batch-topic-${var.environment}"
-}
-
-data "google_storage_bucket" "datasets_bucket" {
-  name = "${var.datasets_bucket_name}-${var.environment}"
-}
-
 # Service account to execute the cloud functions
 resource "google_service_account" "functions_service_account" {
   account_id   = "functions-service-account"
@@ -217,7 +206,7 @@ resource "google_storage_bucket_iam_member" "sitemap_bucket_public_read" {
 }
 
 resource "google_storage_bucket_iam_member" "datasets_bucket_functions_service_account" {
-  bucket = data.google_storage_bucket.datasets_bucket.name
+  bucket = var.datasets_bucket_name
   role   = "roles/storage.admin"
   member = "serviceAccount:${google_service_account.functions_service_account.email}"
 }
@@ -939,12 +928,12 @@ resource "google_cloudfunctions2_function" "operations_api" {
       SERVICE_ACCOUNT_EMAIL           = google_service_account.functions_service_account.email
       PYTHONNODEBUGRANGES             = 0
       GOOGLE_CLIENT_ID                = var.operations_oauth2_client_id
-      DATASET_PROCESSING_TOPIC_NAME   = "datasets-batch-topic-${var.environment}"
+      DATASET_PROCESSING_TOPIC_NAME   = var.datasets_batch_topic_name
       WEB_REVALIDATION_QUEUE          = google_cloud_tasks_queue.web_revalidation_task_queue.name
       PARQUET_BUILDER_QUEUE_S         = google_cloud_tasks_queue.parquet_builder_task_queue["s"].name
       PARQUET_BUILDER_QUEUE_M         = google_cloud_tasks_queue.parquet_builder_task_queue["m"].name
       PARQUET_BUILDER_QUEUE_L         = google_cloud_tasks_queue.parquet_builder_task_queue["l"].name
-      DATASETS_BUCKET_NAME            = "${var.datasets_bucket_name}-${var.environment}"
+      DATASETS_BUCKET_NAME            = var.datasets_bucket_name
       PUBLIC_HOSTED_DATASETS_URL      = local.public_hosted_datasets_url
       BREVO_API_ANNOUNCEMENTS_LIST_ID = var.brevo_api_announcements_list_id
       # Notification dispatch runs are started by calling tasks_executor directly,
@@ -1046,7 +1035,7 @@ resource "google_cloudfunctions2_function" "export_csv" {
       PROJECT_ID            = var.project_id
       GCP_REGION            = var.gcp_region
       SERVICE_ACCOUNT_EMAIL = google_service_account.functions_service_account.email
-      DATASETS_BUCKET_NAME  = data.google_storage_bucket.datasets_bucket.name
+      DATASETS_BUCKET_NAME  = var.datasets_bucket_name
     }
     available_memory                 = local.function_export_csv_config.memory
     timeout_seconds                  = local.function_export_csv_config.timeout
@@ -1244,7 +1233,7 @@ resource "google_cloudfunctions2_function" "reverse_geolocation_processor" {
       GCP_REGION                = var.gcp_region
       SERVICE_ACCOUNT_EMAIL     = google_service_account.functions_service_account.email
       MATERIALIZED_VIEW_QUEUE   = google_cloud_tasks_queue.refresh_materialized_view_task_queue.name
-      DATASETS_BUCKET_NAME_GTFS = "${var.datasets_bucket_name}-${var.environment}"
+      DATASETS_BUCKET_NAME_GTFS = var.datasets_bucket_name
       DATASETS_BUCKET_NAME_GBFS = "${var.gbfs_bucket_name}-${var.environment}"
       WEB_REVALIDATION_QUEUE    = google_cloud_tasks_queue.web_revalidation_task_queue.name
     }
@@ -1285,13 +1274,22 @@ resource "google_cloud_tasks_queue" "reverse_geolocation_task_queue_processor" {
   }
 }
 
-# Grant execution permission to bathcfunctions service account to the reverse_geolocation_processor function
+# Grant execution permission to batchfunctions service account to the reverse_geolocation_processor function
 resource "google_cloudfunctions2_function_iam_member" "reverse_geolocation_processor_invoker" {
   project        = var.project_id
   location       = var.gcp_region
   cloud_function = google_cloudfunctions2_function.reverse_geolocation_processor.name
   role           = "roles/cloudfunctions.invoker"
-  member         = "serviceAccount:${local.batchfunctions_sa_email}"
+  member         = "serviceAccount:${var.batch_functions_service_account_email}"
+}
+
+# Cloud Tasks authenticates with an OIDC token, which a Gen2 function only accepts with run.invoker.
+resource "google_cloud_run_service_iam_member" "reverse_geolocation_processor_cloud_run_invoker" {
+  project  = var.project_id
+  location = var.gcp_region
+  service  = google_cloudfunctions2_function.reverse_geolocation_processor.name
+  role     = "roles/run.invoker"
+  member   = "serviceAccount:${var.batch_functions_service_account_email}"
 }
 
 # Grant execution permission to batchfunctions service account to the pmtiles_builder function
@@ -1300,7 +1298,7 @@ resource "google_cloudfunctions2_function_iam_member" "pmtiles_builder_invoker_b
   location       = var.gcp_region
   cloud_function = google_cloudfunctions2_function.pmtiles_builder.name
   role           = "roles/cloudfunctions.invoker"
-  member         = "serviceAccount:${local.batchfunctions_sa_email}"
+  member         = "serviceAccount:${var.batch_functions_service_account_email}"
 }
 
 resource "google_cloud_run_service_iam_member" "pmtiles_builder_cloud_run_invoker" {
@@ -1308,7 +1306,7 @@ resource "google_cloud_run_service_iam_member" "pmtiles_builder_cloud_run_invoke
   location = var.gcp_region
   service  = google_cloudfunctions2_function.pmtiles_builder.name
   role     = "roles/run.invoker"
-  member   = "serviceAccount:${local.batchfunctions_sa_email}"
+  member   = "serviceAccount:${var.batch_functions_service_account_email}"
 }
 
 # Grant execution permission to the service account to the pmtiles_builder function
@@ -1347,7 +1345,7 @@ resource "google_cloudfunctions2_function_iam_member" "gtfs_datasets_comparer_in
   location       = var.gcp_region
   cloud_function = google_cloudfunctions2_function.gtfs_datasets_comparer.name
   role           = "roles/cloudfunctions.invoker"
-  member         = "serviceAccount:${local.batchfunctions_sa_email}"
+  member         = "serviceAccount:${var.batch_functions_service_account_email}"
 }
 
 resource "google_cloud_run_service_iam_member" "gtfs_datasets_comparer_cloud_run_invoker" {
@@ -1355,7 +1353,7 @@ resource "google_cloud_run_service_iam_member" "gtfs_datasets_comparer_cloud_run
   location = var.gcp_region
   service  = google_cloudfunctions2_function.gtfs_datasets_comparer.name
   role     = "roles/run.invoker"
-  member   = "serviceAccount:${local.batchfunctions_sa_email}"
+  member   = "serviceAccount:${var.batch_functions_service_account_email}"
 }
 
 # Grant execution permission to the functions service account to the gtfs_datasets_comparer function
@@ -1422,7 +1420,7 @@ resource "google_cloudfunctions2_function_iam_member" "gtfs_file_data_extractor_
   location       = var.gcp_region
   cloud_function = google_cloudfunctions2_function.gtfs_file_data_extractor.name
   role           = "roles/cloudfunctions.invoker"
-  member         = "serviceAccount:${local.batchfunctions_sa_email}"
+  member         = "serviceAccount:${var.batch_functions_service_account_email}"
 }
 
 resource "google_cloud_run_service_iam_member" "gtfs_file_data_extractor_cloud_run_invoker" {
@@ -1430,7 +1428,25 @@ resource "google_cloud_run_service_iam_member" "gtfs_file_data_extractor_cloud_r
   location = var.gcp_region
   service  = google_cloudfunctions2_function.gtfs_file_data_extractor.name
   role     = "roles/run.invoker"
-  member   = "serviceAccount:${local.batchfunctions_sa_email}"
+  member   = "serviceAccount:${var.batch_functions_service_account_email}"
+}
+
+# Task queue to invoke gtfs_file_data_extractor function from batch_process_dataset
+resource "google_cloud_tasks_queue" "gtfs_file_data_extractor_task_queue" {
+  project  = var.project_id
+  location = var.gcp_region
+  name     = "gtfs-file-data-extractor-queue-${var.environment}-${local.deployment_timestamp}"
+
+  rate_limits {
+    max_concurrent_dispatches = 10
+    max_dispatches_per_second = 1
+  }
+
+  retry_config {
+    max_attempts = 10
+    min_backoff  = "20s"
+    max_backoff  = "60s"
+  }
 }
 
 # 13.3 functions/reverse_geolocation - batch cloud function
@@ -1460,7 +1476,7 @@ resource "google_cloudfunctions2_function" "reverse_geolocation_batch" {
       PROJECT_ID            = var.project_id
       GCP_REGION            = var.gcp_region
       SERVICE_ACCOUNT_EMAIL = google_service_account.functions_service_account.email
-      DATASETS_BUCKET_NAME  = "${var.datasets_bucket_name}-${var.environment}"
+      DATASETS_BUCKET_NAME  = var.datasets_bucket_name
       QUEUE_NAME            = google_cloud_tasks_queue.reverse_geolocation_task_queue_processor.name
     }
     available_memory                 = local.function_reverse_geolocation_config.available_memory
@@ -1491,8 +1507,10 @@ resource "google_cloud_tasks_queue" "pmtiles_builder_task_queue" {
   location = var.gcp_region
   name     = "pmtiles-builder-queue-${var.environment}-${local.deployment_timestamp}"
 
+  # Shared by batch_process_dataset and tasks_executor, so it keeps the combined peak of
+  # the two queues it replaced (20 each); pmtiles_builder allows 50 instances x 1.
   rate_limits {
-    max_concurrent_dispatches = 20
+    max_concurrent_dispatches = 40
     max_dispatches_per_second = 1
   }
 
@@ -1527,6 +1545,26 @@ resource "google_cloud_tasks_queue" "parquet_builder_task_queue" {
     # rather than letting Cloud Tasks retry it. Retrying would also fight the
     # database claim the builder takes for the duration.
     max_attempts = 1
+  }
+}
+
+# Task queue to invoke gtfs_datasets_comparer function for new datasets from batch_process_dataset
+resource "google_cloud_tasks_queue" "gtfs_datasets_comparer_task_queue" {
+  project  = var.project_id
+  location = var.gcp_region
+  name     = "gtfs-datasets-comparer-queue-${var.environment}-${local.deployment_timestamp}"
+
+  rate_limits {
+    max_concurrent_dispatches = 10
+    max_dispatches_per_second = 1
+  }
+
+  retry_config {
+    # Retries span ~10 minutes: initial try + 2 retries at 120s then 240s
+    max_attempts  = 3
+    min_backoff   = "120s"
+    max_backoff   = "240s"
+    max_doublings = 1
   }
 }
 
@@ -1576,9 +1614,9 @@ resource "google_cloudfunctions2_function" "tasks_executor" {
       GCP_REGION                          = var.gcp_region
       SERVICE_ACCOUNT_EMAIL               = google_service_account.functions_service_account.email
       BOUNDING_BOXES_PUBSUB_TOPIC_NAME    = google_pubsub_topic.rebuild_missing_bounding_boxes.name
-      DATASET_PROCESSING_TOPIC_NAME       = "datasets-batch-topic-${var.environment}"
+      DATASET_PROCESSING_TOPIC_NAME       = var.datasets_batch_topic_name
       MATERIALIZED_VIEW_QUEUE             = google_cloud_tasks_queue.refresh_materialized_view_task_queue.name
-      DATASETS_BUCKET_NAME                = "${var.datasets_bucket_name}-${var.environment}"
+      DATASETS_BUCKET_NAME                = var.datasets_bucket_name
       GBFS_SNAPSHOTS_BUCKET_NAME          = google_storage_bucket.gbfs_snapshots_bucket.name
       GTFS_CHANGE_TRACKER_QUEUE           = google_cloud_tasks_queue.gtfs_datasets_comparer_backfill_task_queue.name
       PMTILES_BUILDER_QUEUE               = google_cloud_tasks_queue.pmtiles_builder_task_queue.name
@@ -1621,7 +1659,16 @@ resource "google_cloudfunctions2_function_iam_member" "tasks_executor_invoker" {
   location       = var.gcp_region
   cloud_function = google_cloudfunctions2_function.tasks_executor.name
   role           = "roles/cloudfunctions.invoker"
-  member         = "serviceAccount:${local.batchfunctions_sa_email}"
+  member         = "serviceAccount:${var.batch_functions_service_account_email}"
+}
+
+# batch_process_dataset enqueues materialized view refresh and web revalidation tasks here.
+resource "google_cloud_run_service_iam_member" "tasks_executor_cloud_run_invoker_batch_sa" {
+  project  = var.project_id
+  location = var.gcp_region
+  service  = google_cloudfunctions2_function.tasks_executor.name
+  role     = "roles/run.invoker"
+  member   = "serviceAccount:${var.batch_functions_service_account_email}"
 }
 
 # 15. functions/pmtiles_builder cloud function
@@ -1650,7 +1697,7 @@ resource "google_cloudfunctions2_function" "pmtiles_builder" {
       SERVICE_ACCOUNT_EMAIL   = google_service_account.functions_service_account.email
       PUBSUB_TOPIC_NAME       = "rebuild-bounding-boxes-topic"
       MATERIALIZED_VIEW_QUEUE = google_cloud_tasks_queue.refresh_materialized_view_task_queue.name
-      DATASETS_BUCKET_NAME    = "${var.datasets_bucket_name}-${var.environment}"
+      DATASETS_BUCKET_NAME    = var.datasets_bucket_name
       WEB_REVALIDATION_QUEUE  = google_cloud_tasks_queue.web_revalidation_task_queue.name
     }
     available_memory                 = local.function_pmtiles_builder_config.memory
@@ -1702,7 +1749,7 @@ resource "google_cloudfunctions2_function" "parquet_builder" {
       PROJECT_ID                 = var.project_id
       GCP_REGION                 = var.gcp_region
       SERVICE_ACCOUNT_EMAIL      = google_service_account.functions_service_account.email
-      DATASETS_BUCKET_NAME       = "${var.datasets_bucket_name}-${var.environment}"
+      DATASETS_BUCKET_NAME       = var.datasets_bucket_name
       PUBLIC_HOSTED_DATASETS_URL = local.public_hosted_datasets_url
       # Everything large is written here, on the in-memory volume mounted below.
       # limit_gcp_memory subtracts the volume's size from the process budget, so a
@@ -1786,7 +1833,7 @@ resource "google_cloudfunctions2_function" "parquet_build_trigger" {
       GCP_REGION                = var.gcp_region
       SERVICE_ACCOUNT_EMAIL     = google_service_account.functions_service_account.email
       USER_DATASETS_BUCKET_NAME = var.user_datasets_bucket_name
-      DATASETS_BUCKET_NAME      = "${var.datasets_bucket_name}-${var.environment}"
+      DATASETS_BUCKET_NAME      = var.datasets_bucket_name
       USER_DATA_SERVICE_ACCOUNT = var.user_data_service_account_email
       USER_DATA_RETENTION_DAYS  = tostring(var.user_data_retention_days)
       PARQUET_BUILDER_QUEUE_S   = google_cloud_tasks_queue.parquet_builder_task_queue["s"].name
@@ -1891,7 +1938,7 @@ resource "google_cloudfunctions2_function" "gtfs_datasets_comparer" {
       ENVIRONMENT           = var.environment
       PROJECT_ID            = var.project_id
       GCP_REGION            = var.gcp_region
-      DATASETS_BUCKET_NAME  = "${var.datasets_bucket_name}-${var.environment}"
+      DATASETS_BUCKET_NAME  = var.datasets_bucket_name
       DATASETS_BUCKET_MOUNT = "/mobilitydata-datasets"
       # GTFS_DIFF_DUCKDB_TMPDIR: directs DuckDB spill files to the in-memory volume.
       GTFS_DIFF_DUCKDB_TMPDIR = "/tmp/in-memory"
@@ -1925,7 +1972,7 @@ resource "google_cloudfunctions2_function" "gtfs_datasets_comparer" {
 resource "terraform_data" "gtfs_datasets_comparer_gcs_mount" {
   triggers_replace = {
     function_name = google_cloudfunctions2_function.gtfs_datasets_comparer.name
-    bucket        = "${var.datasets_bucket_name}-${var.environment}"
+    bucket        = var.datasets_bucket_name
     region        = var.gcp_region
     project       = var.project_id
   }
@@ -1941,7 +1988,7 @@ resource "terraform_data" "gtfs_datasets_comparer_gcs_mount" {
       if echo "$MOUNTS" | grep -q "datasets-bucket"; then
         echo "GCS volume already mounted, skipping."
       else
-        ARGS="$ARGS --add-volume name=datasets-bucket,type=cloud-storage,bucket=${var.datasets_bucket_name}-${var.environment},readonly=true"
+        ARGS="$ARGS --add-volume name=datasets-bucket,type=cloud-storage,bucket=${var.datasets_bucket_name},readonly=true"
         ARGS="$ARGS --add-volume-mount volume=datasets-bucket,mount-path=/mobilitydata-datasets"
       fi
 
@@ -2040,7 +2087,7 @@ resource "google_project_iam_member" "event-receiving" {
 # Grant read access to the datasets bucket for the service account
 resource "google_storage_bucket_iam_binding" "bucket_object_viewer" {
   for_each = {
-    datasets_bucket = "${var.datasets_bucket_name}-${var.environment}"
+    datasets_bucket = var.datasets_bucket_name
   }
   bucket     = each.value
   depends_on = []
@@ -2067,7 +2114,7 @@ resource "google_storage_bucket_iam_binding" "bucket_object_creator" {
 # Grant access to the bucket for the service account - bucket
 resource "google_storage_bucket_iam_binding" "storage_admin" {
   for_each = {
-    datasets_bucket = "${var.datasets_bucket_name}-${var.environment}"
+    datasets_bucket = var.datasets_bucket_name
   }
   depends_on = [google_storage_bucket.gbfs_snapshots_bucket]
   bucket     = each.value
@@ -2307,7 +2354,7 @@ resource "google_cloudfunctions2_function_iam_member" "gbfs_validator_batch_invo
 resource "google_pubsub_topic_iam_member" "functions_publisher" {
   for_each = {
     validate_gbfs_feed = google_pubsub_topic.validate_gbfs_feed.name
-    dataset_batch      = data.google_pubsub_topic.datasets_batch_topic.name
+    dataset_batch      = var.datasets_batch_topic_name
   }
 
   project = var.project_id
@@ -2493,7 +2540,7 @@ resource "google_cloud_run_v2_service" "gtfs_validator" {
       }
       env {
         name  = "DATASETS_BUCKET_NAME"
-        value = "${var.datasets_bucket_name}-${var.environment}"
+        value = var.datasets_bucket_name
       }
       env {
         name  = "VALIDATOR_WORKDIR"
@@ -2526,4 +2573,28 @@ resource "google_cloud_run_v2_service" "gtfs_validator" {
       }
     }
   }
+}
+
+output "pmtiles_builder_queue_name" {
+  value = google_cloud_tasks_queue.pmtiles_builder_task_queue.name
+}
+
+output "gtfs_datasets_comparer_queue_name" {
+  value = google_cloud_tasks_queue.gtfs_datasets_comparer_task_queue.name
+}
+
+output "gtfs_file_data_extractor_queue_name" {
+  value = google_cloud_tasks_queue.gtfs_file_data_extractor_task_queue.name
+}
+
+output "reverse_geolocation_queue_name" {
+  value = google_cloud_tasks_queue.reverse_geolocation_task_queue_processor.name
+}
+
+output "refresh_materialized_view_queue_name" {
+  value = google_cloud_tasks_queue.refresh_materialized_view_task_queue.name
+}
+
+output "web_revalidation_queue_name" {
+  value = google_cloud_tasks_queue.web_revalidation_task_queue.name
 }

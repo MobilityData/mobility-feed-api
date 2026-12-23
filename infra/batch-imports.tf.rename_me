@@ -1,0 +1,155 @@
+# TEMPORARY (#1409): moves the resources of the retired infra/batch stack into this
+# stack's state. api-deployer.yml renders this into batch-imports.tf only while the old
+# terraform-state-batch state still exists, so it is a no-op once an environment has
+# migrated. Remove this file and that step once prod has released.
+#
+# Not imported, on purpose: the timestamped Cloud Tasks queues (recreated on every
+# deploy and now owned by functions-python), the function zip objects (re-uploaded),
+# the project services (enabling is idempotent), and the pmtiles/comparer run.invoker
+# grants and the datasets bucket storage.admin member (duplicates of grants that
+# functions-python already manages).
+
+import {
+  to = module.batch.google_service_account.functions_service_account
+  id = "projects/{{PROJECT_ID}}/serviceAccounts/batchfunctions-service-account@{{PROJECT_ID}}.iam.gserviceaccount.com"
+}
+
+import {
+  to = module.batch.google_storage_bucket.datasets_bucket
+  id = "mobilitydata-datasets-{{ENVIRONMENT}}"
+}
+
+import {
+  to = module.batch.google_project_iam_member.datasets_bucket_functions_service_account
+  id = "{{PROJECT_ID}} roles/storage.admin serviceAccount:batchfunctions-service-account@{{PROJECT_ID}}.iam.gserviceaccount.com"
+}
+
+import {
+  to = module.batch.google_storage_bucket.functions_bucket
+  id = "mobility-feeds-batch-python-{{ENVIRONMENT}}"
+}
+
+import {
+  to = module.batch.google_secret_manager_secret_iam_member.secret_iam_member["FEEDS_DATABASE_URL"]
+  id = "projects/{{PROJECT_ID}}/secrets/{{ENVIRONMENT_UPPER}}_FEEDS_DATABASE_URL roles/secretmanager.secretAccessor serviceAccount:batchfunctions-service-account@{{PROJECT_ID}}.iam.gserviceaccount.com"
+}
+
+import {
+  to = module.batch.google_secret_manager_secret_iam_member.secret_iam_member["FEEDS_CREDENTIALS"]
+  id = "projects/{{PROJECT_ID}}/secrets/FEEDS_CREDENTIALS roles/secretmanager.secretAccessor serviceAccount:batchfunctions-service-account@{{PROJECT_ID}}.iam.gserviceaccount.com"
+}
+
+import {
+  to = module.batch.google_pubsub_topic.pubsub_topic
+  id = "projects/{{PROJECT_ID}}/topics/datasets-batch-topic-{{ENVIRONMENT}}"
+}
+
+import {
+  to = module.batch.google_pubsub_topic_iam_member.functions_publisher
+  id = "projects/{{PROJECT_ID}}/topics/datasets-batch-topic-{{ENVIRONMENT}} roles/pubsub.publisher serviceAccount:batchfunctions-service-account@{{PROJECT_ID}}.iam.gserviceaccount.com"
+}
+
+import {
+  to = module.batch.google_pubsub_topic_iam_member.functions_subscriber
+  id = "projects/{{PROJECT_ID}}/topics/datasets-batch-topic-{{ENVIRONMENT}} roles/pubsub.subscriber serviceAccount:batchfunctions-service-account@{{PROJECT_ID}}.iam.gserviceaccount.com"
+}
+
+import {
+  to = module.batch.google_cloudfunctions2_function.batch_datasets
+  id = "projects/{{PROJECT_ID}}/locations/{{REGION}}/functions/batch-datasets-{{ENVIRONMENT}}"
+}
+
+import {
+  to = module.batch.google_cloudfunctions2_function_iam_member.batch_datasets_function_invoker
+  id = "projects/{{PROJECT_ID}}/locations/{{REGION}}/functions/batch-datasets-{{ENVIRONMENT}} roles/cloudfunctions.invoker serviceAccount:batchfunctions-service-account@{{PROJECT_ID}}.iam.gserviceaccount.com"
+}
+
+import {
+  to = module.batch.google_cloud_run_service_iam_member.batch_datasets_cloud_run_invoker
+  id = "projects/{{PROJECT_ID}}/locations/{{REGION}}/services/batch-datasets-{{ENVIRONMENT}} roles/run.invoker serviceAccount:batchfunctions-service-account@{{PROJECT_ID}}.iam.gserviceaccount.com"
+}
+
+import {
+  to = module.batch.google_cloudfunctions2_function.pubsub_function
+  id = "projects/{{PROJECT_ID}}/locations/{{REGION}}/functions/batch-process-dataset-{{ENVIRONMENT}}"
+}
+
+import {
+  to = module.batch.google_cloudfunctions2_function_iam_member.pubsub_function_invoker
+  id = "projects/{{PROJECT_ID}}/locations/{{REGION}}/functions/batch-process-dataset-{{ENVIRONMENT}} roles/cloudfunctions.invoker serviceAccount:batchfunctions-service-account@{{PROJECT_ID}}.iam.gserviceaccount.com"
+}
+
+import {
+  to = module.batch.google_cloud_run_service_iam_member.cloud_run_invoker
+  id = "projects/{{PROJECT_ID}}/locations/{{REGION}}/services/batch-process-dataset-{{ENVIRONMENT}} roles/run.invoker serviceAccount:batchfunctions-service-account@{{PROJECT_ID}}.iam.gserviceaccount.com"
+}
+
+import {
+  to = module.batch.google_firestore_index.batch_execution_index_execution_id_timestamp
+  id = "projects/{{PROJECT_ID}}/databases/(default)/collectionGroups/batch_execution/indexes/{{BATCH_DATASTORE_INDEX_ID}}"
+}
+
+import {
+  to = module.batch.google_project_iam_member.datastore_owner
+  id = "{{PROJECT_ID}} roles/datastore.owner serviceAccount:batchfunctions-service-account@{{PROJECT_ID}}.iam.gserviceaccount.com"
+}
+
+import {
+  to = module.batch.google_project_iam_member.queue_enqueuer
+  id = "{{PROJECT_ID}} roles/cloudtasks.enqueuer serviceAccount:batchfunctions-service-account@{{PROJECT_ID}}.iam.gserviceaccount.com"
+}
+
+import {
+  to = module.batch.google_project_iam_member.service_account_workflow_act_as_binding
+  id = "{{PROJECT_ID}} roles/iam.serviceAccountUser serviceAccount:batchfunctions-service-account@{{PROJECT_ID}}.iam.gserviceaccount.com"
+}
+
+import {
+  to = module.batch.google_cloud_scheduler_job.job
+  id = "projects/{{PROJECT_ID}}/locations/{{REGION}}/jobs/dataset-batch-job-{{ENVIRONMENT}}"
+}
+
+import {
+  to = module.batch.google_compute_backend_bucket.files_backend
+  id = "projects/{{PROJECT_ID}}/global/backendBuckets/datasets-backend-{{ENVIRONMENT}}"
+}
+
+import {
+  to = module.batch.google_compute_backend_bucket.files_latest_cdn_backend
+  id = "projects/{{PROJECT_ID}}/global/backendBuckets/datasets-latest-cdn-backend-{{ENVIRONMENT}}"
+}
+
+import {
+  to = module.batch.google_project_iam_member.deployer_role_admin
+  id = "{{PROJECT_ID}} roles/iam.roleAdmin serviceAccount:{{DEPLOYER_SERVICE_ACCOUNT}}"
+}
+
+import {
+  to = module.batch.google_project_iam_custom_role.batch_cdn_cache_invalidator
+  id = "projects/{{PROJECT_ID}}/roles/batchCdnCacheInvalidator"
+}
+
+import {
+  to = module.batch.google_project_iam_member.batch_cdn_cache_invalidator
+  id = "{{PROJECT_ID}} projects/{{PROJECT_ID}}/roles/batchCdnCacheInvalidator serviceAccount:batchfunctions-service-account@{{PROJECT_ID}}.iam.gserviceaccount.com"
+}
+
+import {
+  to = module.batch.google_compute_url_map.files_url_map
+  id = "projects/{{PROJECT_ID}}/global/urlMaps/files-url-map-{{ENVIRONMENT}}"
+}
+
+import {
+  to = module.batch.google_compute_target_https_proxy.files_https_proxy
+  id = "projects/{{PROJECT_ID}}/global/targetHttpsProxies/files-proxy-{{ENVIRONMENT}}"
+}
+
+import {
+  to = module.batch.google_compute_global_forwarding_rule.files_http_lb_rule
+  id = "projects/{{PROJECT_ID}}/global/forwardingRules/files-http-lb-rule-{{ENVIRONMENT}}"
+}
+
+import {
+  to = module.batch.google_compute_global_forwarding_rule.files_http_lb_rule_ipv4
+  id = "projects/{{PROJECT_ID}}/global/forwardingRules/files-http-lb-rule-v4-{{ENVIRONMENT}}"
+}
