@@ -19,17 +19,25 @@ Storage, the users database and the tracker are faked; the archive is a real zip
 really converted, as in test_main.
 """
 
+import io
+import json
 import os
+import shutil
+import tempfile
 import threading
 import unittest
+import zipfile
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import flask
 import pytest
 
 import main
+import map_tiles
+from gtfs_garage_core.tiles import find_tippecanoe
 from shared.common.user_data_paths import task_files_prefix
 from shared.helpers.sizing import Size
 from test_main import FakeBlob, _zip_bytes
@@ -113,6 +121,128 @@ class UserTaskTestCase(unittest.TestCase):
 
     def failure_metadata(self):
         return [c.kwargs["metadata"] for c in self.tracker.mark_failed.call_args_list]
+
+
+def _feed_bytes(members: dict) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        for name, body in members.items():
+            zf.writestr(name, body)
+    return buffer.getvalue()
+
+
+MAPPABLE_FEED = {
+    "agency.txt": "agency_id,agency_name,agency_url,agency_timezone\n1,T,https://e.org,UTC\n",
+    "routes.txt": "route_id,agency_id,route_short_name,route_type,route_color\nR1,1,1,3,FF0000\n",
+    "trips.txt": "route_id,service_id,trip_id\nR1,WK,T1\n",
+    "stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n"
+    "T1,08:00:00,08:00:00,S1,1\nT1,08:05:00,08:05:00,S2,2\n",
+    "stops.txt": "stop_id,stop_name,stop_lat,stop_lon\nS1,One,45.50,-73.50\nS2,Two,45.51,-73.52\n",
+}
+
+
+class TestUserTaskMapTiles(UserTaskTestCase):
+    archive = _feed_bytes(MAPPABLE_FEED)
+
+    def map_metadata(self):
+        return self.tracker.mark_completed.call_args.kwargs["metadata"]["map"]
+
+    @unittest.skipUnless(find_tippecanoe(), "tippecanoe is not installed")
+    def test_builds_the_tiles_beside_the_parquet_and_names_them_in_the_manifest(self):
+        self.build()
+
+        uploaded = self.outputs.store.uploaded
+        for name in ("routes.pmtiles", "stops.pmtiles", "routes.json"):
+            self.assertIn(f"{PREFIX}pmtiles/{name}", uploaded)
+        manifest = json.loads(uploaded[f"{PREFIX}manifest.json"])
+        self.assertEqual(manifest["map"]["routes"], "pmtiles/routes.pmtiles")
+        self.assertEqual(manifest["map"]["stops"], "pmtiles/stops.pmtiles")
+        self.assertEqual(
+            (
+                self.map_metadata()["route_features"],
+                self.map_metadata()["stop_features"],
+            ),
+            (1, 2),
+        )
+        _, _, _, written = self.recorded.call_args.args
+        self.assertIn(f"{PREFIX}pmtiles/stops.pmtiles", written)
+
+    @unittest.skipUnless(find_tippecanoe(), "tippecanoe is not installed")
+    def test_the_manifest_goes_up_after_the_tiles(self):
+        self.build()
+
+        uploads = [name for kind, name in self.outputs.store.events if kind == "upload"]
+        self.assertEqual(uploads[-1], f"{PREFIX}manifest.json")
+
+    def test_a_failed_tile_build_still_publishes_the_dataset(self):
+        with patch.object(map_tiles, "build_map", side_effect=RuntimeError("boom")):
+            result = self.build()
+
+        self.assertEqual(result["status"], "success")
+        uploaded = self.outputs.store.uploaded
+        self.assertFalse([name for name in uploaded if "/pmtiles/" in name])
+        self.assertIn(f"{PREFIX}stop_times.parquet", uploaded)
+        self.assertNotIn("map", json.loads(uploaded[f"{PREFIX}manifest.json"]))
+        self.assertEqual(self.map_metadata(), {"error": "RuntimeError: boom"})
+        self.tracker.mark_failed.assert_not_called()
+
+    def test_a_failed_tile_upload_still_publishes_the_dataset(self):
+        def upload(bucket, dest_prefix, path, folder=""):
+            if folder:
+                raise OSError("upload refused")
+            return original(bucket, dest_prefix, path, folder)
+
+        def build_tiles(parquet, destination, **kwargs):
+            destination.mkdir(parents=True)
+            (destination / "stops.pmtiles").write_bytes(b"tiles")
+            built = MagicMock(routes=None, stops="stops.pmtiles", routes_json=None)
+            return map_tiles.TilesResult(tiles=built)
+
+        original = main._upload
+        with patch.object(main, "_upload", side_effect=upload), patch.object(
+            main, "build_tiles", side_effect=build_tiles
+        ):
+            result = self.build()
+
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(self.map_metadata(), {"error": "OSError: upload refused"})
+        _, _, _, written = self.recorded.call_args.args
+        self.assertFalse([name for name in written if "/pmtiles/" in name])
+
+    def test_catalog_builds_do_not_build_tiles(self):
+        with patch.object(main, "build_tiles") as build_tiles:
+            main._convert_and_publish(
+                bucket=self.outputs,
+                dest_prefix="mdb-1/mdb-1-1/parquet",
+                label="mdb-1-1",
+                workdir=Path(self.tmp()),
+                plan=main._plan_from_archive_blob(
+                    FakeBlob("upload", Store(), self.archive), Path(self.tmp())
+                ),
+                progress=MagicMock(),
+                logger=MagicMock(),
+                upload=lambda path: main._upload(
+                    self.outputs, "mdb-1/mdb-1-1/parquet", path
+                ),
+            )
+
+        build_tiles.assert_not_called()
+        self.assertFalse([n for n in self.outputs.store.uploaded if "pmtiles" in n])
+
+    def tmp(self):
+        directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        return directory
+
+
+class TestUserTaskWithoutStopPositions(UserTaskTestCase):
+    def test_records_why_no_tiles_were_built(self):
+        result = self.build()
+
+        self.assertEqual(result["status"], "success")
+        metadata = self.tracker.mark_completed.call_args.kwargs["metadata"]
+        self.assertIn("error", metadata["map"])
+        self.assertFalse([n for n in self.outputs.store.uploaded if "pmtiles" in n])
 
 
 class TestSuccessfulUserTask(UserTaskTestCase):

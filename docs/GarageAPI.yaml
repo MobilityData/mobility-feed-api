@@ -458,6 +458,26 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/UserDatasetFile"
+        pmtiles:
+          $ref: "#/components/schemas/UserDatasetPmtiles"
+
+    UserDatasetPmtiles:
+      type: object
+      nullable: true
+      description: |
+        The dataset's map tiles, built from its routes and stops when it was converted. Null when no tiles were
+        built, such as for a feed without stop positions; the map is then drawn from the Parquet files.
+      properties:
+        routes_url:
+          type: string
+          format: uri
+          nullable: true
+          description: URL of `routes.pmtiles`, the route lines. Null for a feed with no route geometry.
+        stops_url:
+          type: string
+          format: uri
+          nullable: true
+          description: URL of `stops.pmtiles`, the stops.
 
     UserDatasetFile:
       type: object

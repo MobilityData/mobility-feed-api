@@ -42,6 +42,7 @@ import logging
 import os
 import shutil
 import sys
+import time
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -64,6 +65,15 @@ from converter import (
     table_name_for,
     write_manifest,
     zip_member_sizes_from_file,
+)
+from map_tiles import (
+    MAP_TABLES,
+    TILES_DETAIL,
+    TILES_DIR,
+    TilesResult,
+    build_tiles,
+    record_tiles,
+    time_left,
 )
 from progress import (
     PHASE_CONVERT,
@@ -844,9 +854,9 @@ def _record_task_files(user_task_id: str, bucket_name: str, prefix: str, written
         )
 
 
-def _upload(bucket, dest_prefix: str, path: Path) -> str:
+def _upload(bucket, dest_prefix: str, path: Path, folder: str = "") -> str:
     """Store a file as is. The user task outputs bucket is readable by policy, by exact name."""
-    blob = bucket.blob(f"{dest_prefix}/{path.name}")
+    blob = bucket.blob(f"{dest_prefix}/{folder + '/' if folder else ''}{path.name}")
     blob.upload_from_filename(str(path))
     return blob.name
 
@@ -864,6 +874,7 @@ def build_user_task(
     """
     logger = get_logger(build_user_task.__name__, user_task_id)
     started_at = datetime.now(timezone.utc)
+    started = time.monotonic()
     variant = _own_variant()
     tracker = TaskExecutionTracker(
         task_name=USER_TASK_NAME,
@@ -923,6 +934,7 @@ def build_user_task(
             bucket = user_data_storage.task_outputs_bucket()
             prefix = task_files_prefix(user_id, user_task_id)
             dest_prefix = prefix.rstrip("/")
+            tiles = TilesResult()
             tables, written = _convert_and_publish(
                 bucket=bucket,
                 dest_prefix=dest_prefix,
@@ -931,7 +943,11 @@ def build_user_task(
                 plan=plan,
                 progress=progress,
                 logger=logger,
-                upload=lambda path: _upload(bucket, dest_prefix, path),
+                upload=lambda path, folder="": _upload(
+                    bucket, dest_prefix, path, folder
+                ),
+                tiles=tiles,
+                started=started,
             )
 
             progress.flush(phase=PHASE_SUMMARISE, done=0, total=0, detail="")
@@ -944,6 +960,7 @@ def build_user_task(
                     "total": len(tables),
                     "detail": "",
                     "tables": [table.as_manifest_entry() for table in tables],
+                    "map": tiles.as_metadata(),
                 },
             )
             tracker.record_attempt(
@@ -1337,6 +1354,8 @@ def _convert_and_publish(
     progress,
     logger,
     upload,
+    tiles: Optional[TilesResult] = None,
+    started: Optional[float] = None,
 ):
     """Convert and publish one table at a time, holding no more than one of each.
 
@@ -1344,9 +1363,14 @@ def _convert_and_publish(
     peak memory tracks the largest single table rather than the whole feed. The
     manifest still goes up last - it is what tells a reader the set is complete.
 
-    `upload(path)` stores one file under `dest_prefix` in `bucket` and returns its object
-    name. Returns the tables and the size of every object written, by object name.
-    Objects already under `dest_prefix` that this run did not write are deleted.
+    `upload(path, folder="")` stores one file under `dest_prefix` in `bucket` and
+    returns its object name. Returns the tables and the size of every object written,
+    by object name. Objects already under `dest_prefix` that this run did not write are
+    deleted.
+
+    Given `tiles`, the map's tables are kept until the end, its tiles are built and
+    uploaded under TILES_DIR before the manifest, and `tiles` is filled in with how
+    that went. A failed tile build is recorded there and does not fail the conversion.
     """
     existing = {blob.name for blob in bucket.list_blobs(prefix=dest_prefix + "/")}
     written = {}
@@ -1355,6 +1379,7 @@ def _convert_and_publish(
     out_dir.mkdir(parents=True, exist_ok=True)
     con = open_connection(temp_dir=workdir / "duckdb", memory_limit=DUCKDB_MEMORY_LIMIT)
     tables: list[ConvertedTable] = []
+    kept: dict[str, Path] = {}
     try:
         total = len(plan.sources)
         for index, (table, fetch) in enumerate(plan.sources, start=1):
@@ -1375,7 +1400,10 @@ def _convert_and_publish(
 
             parquet = out_dir / entry.file
             written[upload(parquet)] = parquet.stat().st_size
-            parquet.unlink(missing_ok=True)
+            if tiles is not None and table in MAP_TABLES:
+                kept[table] = parquet
+            else:
+                parquet.unlink(missing_ok=True)
             tables.append(entry)
     finally:
         con.close()
@@ -1390,8 +1418,16 @@ def _convert_and_publish(
 
     progress.flush(phase=PHASE_CONVERT, done=len(tables), total=len(tables))
 
+    if tiles is not None:
+        progress.flush(phase=PHASE_CONVERT, done=0, total=0, detail=TILES_DETAIL)
+        limit = time_left(time.monotonic() if started is None else started)
+        built = _publish_tiles(workdir, kept, upload, written, logger, limit)
+        tiles.tiles, tiles.error = built.tiles, built.error
+
     progress(PHASE_UPLOAD, 1, 1, MANIFEST)
     manifest = write_manifest(out_dir, tables, plan.facts)
+    if tiles is not None:
+        record_tiles(out_dir, tiles)
     written[upload(manifest)] = manifest.stat().st_size
     manifest.unlink(missing_ok=True)
     progress.flush(phase=PHASE_UPLOAD, done=1, total=1, detail=MANIFEST)
@@ -1401,6 +1437,36 @@ def _convert_and_publish(
         logger.info("Removed stale object %s", name)
 
     return tables, written
+
+
+def _publish_tiles(
+    workdir: Path, parquet: dict, upload, written: dict, logger, time_limit: float
+):
+    """Build the map's tiles from the kept Parquet and upload them. Never raises."""
+    destination = workdir / TILES_DIR
+    try:
+        result = build_tiles(
+            parquet,
+            destination,
+            temp_dir=workdir / "duckdb",
+            memory_limit=DUCKDB_MEMORY_LIMIT,
+            time_limit=time_limit,
+            logger=logger,
+        )
+        # Recorded only once all are up, so the API never lists half a set.
+        uploaded = {
+            upload(path, TILES_DIR): path.stat().st_size
+            for path in result.files(destination)
+        }
+        written.update(uploaded)
+    except Exception as error:
+        logger.warning("Map tiles not published: %s", error)
+        result = TilesResult(error=f"{type(error).__name__}: {error}")
+    finally:
+        for path in parquet.values():
+            path.unlink(missing_ok=True)
+        shutil.rmtree(destination, ignore_errors=True)
+    return result
 
 
 def _uniform_access(bucket) -> bool:
