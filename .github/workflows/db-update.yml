@@ -68,7 +68,7 @@ jobs:
       uses: google-github-actions/setup-gcloud@v3
 
     - name: Load secrets from 1Password
-      uses: 1password/load-secrets-action@v4
+      uses: 1password/load-secrets-action@v5
       with:
         export-env: true # Export loaded secrets as environment variables
       env:
