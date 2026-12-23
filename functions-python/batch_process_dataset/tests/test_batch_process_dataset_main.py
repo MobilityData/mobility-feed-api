@@ -73,7 +73,8 @@ class TestDatasetProcessor(unittest.TestCase):
         Test upload_dataset method of DatasetProcessor class with different hash from the latest one
         """
         mock_md5_hex = "098f6bcd4621d373cade4e832627b4f6"
-        mock_upload_dataset_zip.return_value = mock_md5_hex
+        stored_at = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+        mock_upload_dataset_zip.return_value = mock_md5_hex, stored_at
         mock_extracted_files = []  # Empty list of extracted files
         mock_extract_and_upload.return_value = mock_extracted_files
         mock_download_url_content.return_value = file_hash, True
@@ -102,6 +103,7 @@ class TestDatasetProcessor(unittest.TestCase):
         )
         self.assertEqual(result.file_sha256_hash, file_hash)
         self.assertEqual(result.file_md5_hash, mock_md5_hex)
+        self.assertEqual(result.downloaded_at, stored_at)
         # Verify the new methods were called
         self.assertEqual(mock_upload_dataset_zip.call_count, 1)
         self.assertEqual(mock_extract_and_upload.call_count, 1)
@@ -939,16 +941,16 @@ class TestUploadDatasetZipToStorage(unittest.TestCase):
         )
 
         with tempfile.NamedTemporaryFile(suffix=".zip") as tmp:
-            result = processor.upload_dataset_zip_to_storage(
+            md5_hash, _ = processor.upload_dataset_zip_to_storage(
                 tmp.name, "dataset_stable_id"
             )
 
-        self.assertEqual(result, expected_hex)
+        self.assertEqual(md5_hash, expected_hex)
 
     @patch("main.storage.Client")
     def test_md5_hash_none_when_blob_has_no_md5(self, mock_storage_client):
         """
-        upload_dataset_zip_to_storage should return None if the GCS blob provides no md5_hash.
+        upload_dataset_zip_to_storage should return no hash if the GCS blob provides no md5_hash.
         """
         import tempfile
 
@@ -972,11 +974,77 @@ class TestUploadDatasetZipToStorage(unittest.TestCase):
         )
 
         with tempfile.NamedTemporaryFile(suffix=".zip") as tmp:
-            result = processor.upload_dataset_zip_to_storage(
+            md5_hash, _ = processor.upload_dataset_zip_to_storage(
                 tmp.name, "dataset_stable_id"
             )
 
-        self.assertIsNone(result)
+        self.assertIsNone(md5_hash)
+
+    @patch("main.invalidate_cdn_cache")
+    @patch("main.storage.Client")
+    def test_returns_time_versioned_zip_was_written(self, mock_storage_client, _):
+        """The time comes from the versioned zip, not from latest.zip."""
+        import tempfile
+
+        latest_time = datetime.datetime(2026, 1, 1, 0, 0, tzinfo=datetime.timezone.utc)
+        versioned_time = latest_time + datetime.timedelta(seconds=5)
+        times = {
+            "feed_stable/latest.zip": latest_time,
+            "feed_stable/ds_1/ds_1.zip": versioned_time,
+        }
+        mock_storage_client.return_value.get_bucket.return_value.blob.side_effect = (
+            lambda path: MagicMock(md5_hash=None, time_created=times[path])
+        )
+
+        processor = DatasetProcessor(
+            producer_url="https://example.com/feed.zip",
+            feed_id="feed_id",
+            feed_stable_id="feed_stable",
+            execution_id="exec_id",
+            latest_hash="hash",
+            bucket_name="test-bucket",
+            authentication_type=0,
+            api_key_parameter_name=None,
+            public_hosted_datasets_url="https://public.example.com",
+        )
+        with tempfile.NamedTemporaryFile(suffix=".zip") as tmp:
+            _, stored_at = processor.upload_dataset_zip_to_storage(tmp.name, "ds_1")
+
+        self.assertEqual(stored_at, versioned_time)
+
+
+class TestCreateDatasetEntitiesDownloadedAt(unittest.TestCase):
+    def _create_dataset(self, **dataset_file_fields):
+        processor = DatasetProcessor(
+            producer_url="https://example.com/feed.zip",
+            feed_id="feed_id",
+            feed_stable_id="feed_stable",
+            execution_id="exec_id",
+            latest_hash="hash",
+            bucket_name="test-bucket",
+            authentication_type=0,
+            api_key_parameter_name=None,
+            public_hosted_datasets_url="https://public.example.com",
+        )
+        with patch("main.create_refresh_materialized_view_task"):
+            dataset, _ = processor.create_dataset_entities(
+                DatasetFile(stable_id="ds_1", **dataset_file_fields),
+                db_session=MagicMock(),
+            )
+        return dataset
+
+    def test_uses_time_zip_was_stored(self):
+        stored_at = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+
+        dataset = self._create_dataset(downloaded_at=stored_at)
+
+        self.assertEqual(dataset.downloaded_at, stored_at)
+
+    def test_falls_back_to_database_time(self):
+        """Without a time from GCS the column is still filled in."""
+        dataset = self._create_dataset()
+
+        self.assertEqual(str(dataset.downloaded_at), "now()")
 
 
 class TestUploadDatasetZipCdnCaching(unittest.TestCase):
