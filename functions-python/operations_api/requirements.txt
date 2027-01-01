@@ -2,7 +2,7 @@ aiohttp~=3.10.5
 asgiref~=3.8.1
 asyncio~=3.4.3
 attrs~=23.1.0
-certifi==2026.10.18
+certifi==2026.11.20
 email-validator==2.0.0
 fastapi==0.165.0
 # fastapi 0.165 calls opentelemetry._logs.get_logger positionally, which 1.46 made keyword-only.
